@@ -1,0 +1,1267 @@
+// Pantalla de cámara: une la cámara, los detectores, el coach de encuadre
+// (escenas y personas), la guía de poses, el zoom y los presets.
+//
+// Fluidez: la vista previa es el <video> mismo (el zoom es una transformación
+// CSS) y el análisis de la escena corre en un Web Worker. En el hilo principal
+// solo quedan el detector de objetos (cada tanto, sobre una imagen chica) y,
+// en el modo Personas, el de pose.
+
+import { cargarDetectorObjetos, cargarDetectorPose } from './detector.js';
+import { analizar } from './encuadre.js';
+import { POSES, construirPose, compararPose } from './poses.js';
+import { PRESETS, AJUSTES, EFECTOS, MARCOS, cssFiltro, revelar, textoFecha, enmarcar, componer, efectosDe } from './presets.js';
+import { NOMBRES, ESTILOS } from './escena.js';
+import {
+  COLOR, dibujarGrilla, dibujarCaja, dibujarFantasma, dibujarEsqueleto, dibujarNivel, svgPose,
+  dibujarObjetos, dibujarHorizonte, dibujarSugerencia,
+} from './dibujo.js';
+
+const $ = (id) => document.getElementById(id);
+const PROPORCIONES = [['3:4', 3 / 4], ['9:16', 9 / 16], ['1:1', 1], ['4:5', 4 / 5]];
+const MODOS_UI = [['escena', 'Escena'], ['personas', 'Personas']];
+const PLANOS = [['cuerpo', 'Cuerpo'], ['medio', 'Medio'], ['retrato', 'Retrato']];
+const ZOOMS_UI = [1, 1.5, 2, 3];
+const PLANTILLAS = new Map(POSES.map((p) => [p.id, construirPose(p)]));
+const ESPERA_AUTO = 900;      // ms quieto y bien encuadrado antes del disparo automático
+const CADA_ANALISIS = 220;    // ms mínimos entre análisis de la escena
+const CADA_POSE = 70;         // ms mínimos entre detecciones de pose
+const MAPA_ANCHO = 64;        // ancho de la imagen chica que se analiza
+const OBJETOS_ANCHO = 320;    // ancho de la imagen que ve el detector de objetos
+
+const estado = { modo: 'escena', plano: 'cuerpo', estilo: 'recomendado', panel: false, composicion: 'centro', proporcion: 0, poseId: null, presetId: 'natural', auto: false, frontal: false, nivel: null };
+try { Object.assign(estado, JSON.parse(localStorage.getItem('encuadre.prefs.v3') || '{}'), { frontal: false, nivel: null }); } catch { /* sin storage */ }
+const guardarPrefs = () => {
+  try {
+    const { modo, plano, estilo, composicion, proporcion, poseId, presetId, auto, panel } = estado;
+    localStorage.setItem('encuadre.prefs.v3', JSON.stringify({ modo, plano, estilo, composicion, proporcion, poseId, presetId, auto, panel }));
+  } catch { /* sin storage */ }
+};
+
+let detObjetos = null, detPose = null, cargaPose = null;
+let fuente = null;            // { el, tipo: 'video' | 'imagen' }
+let flujo = null;             // MediaStream de la cámara
+let ts = 0;                   // marca de tiempo creciente para MediaPipe
+let ultimoTiempoVideo = -1, imagenPendiente = false;
+let dpr = 1, cuadroW = 1, cuadroH = 1;
+
+// Vista actual dentro del campo (zoom y paneo digital), en coordenadas 0..1 del campo.
+let vista = { x: 0, y: 0, w: 1, h: 1 };
+let vistaMeta = null, vistaColocada = '';
+
+// Modo personas.
+let crudos = null, sinPersona = 0, analisis = null, ultimaPose = 0;
+// Modo escena: `r` es el último resultado del análisis (ver analisis.js).
+const escena = {
+  r: null, objetos: [], ultimoObjetos: -1e9, cadaObjetos: 600, ultimoAnalisis: -1e9, pedirVista: false,
+  dibujada: null, sucio: true, presetVisto: null, presetVeces: 0, presetSugerido: null, disponibles: '',
+};
+
+let consejoMostrado = '', consejoCandidato = '', candidatoDesde = 0;
+let listoDesde = 0, ultimoDisparo = 0;
+const fotos = [];
+let fotoActual = 0;
+
+const vivo = $('vivo'), lc = $('lienzoCapa');
+const cc = lc.getContext('2d');
+const lm = document.createElement('canvas');
+const cm = lm.getContext('2d', { willReadFrequently: true });
+const lo = document.createElement('canvas');
+const co = lo.getContext('2d');
+
+const proporcion = () => PROPORCIONES[estado.proporcion][1];
+const poseElegida = () => POSES.find((p) => p.id === estado.poseId) || null;
+const presetElegido = () => PRESETS.find((p) => p.id === estado.presetId) || PRESETS[0];
+const dims = () => (fuente.tipo === 'video' ? [fuente.el.videoWidth, fuente.el.videoHeight] : [fuente.el.naturalWidth, fuente.el.naturalHeight]);
+const siguienteTs = () => { const t = Math.max(performance.now(), ts + 1); ts = t; return t; };
+
+// Campo: lo máximo que ve la cámara con la proporción elegida (píxeles de la fuente).
+function campo() {
+  const [w, h] = dims(), r = proporcion();
+  if (w / h > r) { const cw = h * r; return { x: (w - cw) / 2, y: 0, w: cw, h }; }
+  const ch = w / r; return { x: 0, y: (h - ch) / 2, w, h: ch };
+}
+// La parte del campo que se ve y se guarda, en píxeles de la fuente.
+function rectFuente() {
+  const c = campo();
+  return { x: c.x + vista.x * c.w, y: c.y + vista.y * c.h, w: vista.w * c.w, h: vista.h * c.h };
+}
+// Zoom digital máximo según la resolución de la cámara (no bajar de ~500 px de ancho).
+const zoomMax = () => (fuente ? Math.min(3, Math.max(2, campo().w / 500)) : 2);
+
+// ---------- Análisis en segundo plano ----------
+
+// Manda el análisis a un Web Worker; si el navegador no puede, lo hace acá.
+const analista = (() => {
+  let trabajador = null, local = null, ocupado = false, n = 0, rastreoLocal = null;
+  const esperas = new Map();
+  const usarLocal = async () => {
+    trabajador = null;
+    if (!local) local = import('./analisis.js').then((m) => m.crearAnalizador());
+    return local;
+  };
+  try {
+    trabajador = new Worker(new URL('./trabajador.js', import.meta.url), { type: 'module' });
+    trabajador.onmessage = (e) => {
+      const { id, resultado, error } = e.data;
+      const p = esperas.get(id);
+      if (!p) return;
+      esperas.delete(id);
+      if (error) p.reject(new Error(error)); else p.resolve(resultado);
+    };
+    trabajador.onerror = (e) => {
+      console.warn('Worker no disponible, analizo en el hilo principal', e.message);
+      for (const p of esperas.values()) p.resolve(null);
+      esperas.clear();
+      usarLocal();
+    };
+  } catch { usarLocal(); }
+
+  return {
+    get ocupado() { return ocupado; },
+    get enWorker() { return !!trabajador; },
+    async pedir(datos, transferir = []) {
+      ocupado = true;
+      try {
+        if (trabajador) {
+          const id = ++n;
+          return await new Promise((resolve, reject) => {
+            esperas.set(id, { resolve, reject });
+            trabajador.postMessage({ id, tipo: 'analizar', datos }, transferir);
+          });
+        }
+        return (await usarLocal()).analizar(datos);
+      } finally { ocupado = false; }
+    },
+    // Seguimiento de movimiento (también fuera del hilo principal).
+    async rastrear(rgba, w, h) {
+      if (trabajador) {
+        const id = ++n;
+        return new Promise((resolve, reject) => {
+          esperas.set(id, { resolve, reject });
+          trabajador.postMessage({ id, tipo: 'rastrear', datos: { rgba, w, h } }, [rgba.buffer]);
+        });
+      }
+      if (!rastreoLocal) rastreoLocal = (await import('./rastreo.js')).crearRastreador();
+      return rastreoLocal.actualizar(rgba, w, h);
+    },
+    reiniciarRastreo() {
+      if (trabajador) trabajador.postMessage({ tipo: 'rastreoReiniciar' });
+      if (rastreoLocal) rastreoLocal.reiniciar();
+    },
+    reiniciar() {
+      if (trabajador) trabajador.postMessage({ tipo: 'reiniciar' });
+      else if (local) local.then((a) => a.reiniciar());
+    },
+  };
+})();
+
+// ---------- Inicio y carga ----------
+
+function dibujarPortada() {
+  // Un paisaje mínimo con el cuadro amarillo de enfoque en el punto fuerte.
+  $('inicioFigura').innerHTML = `<svg viewBox="0 0 300 400" preserveAspectRatio="xMidYMid slice">
+    <defs><linearGradient id="cieloG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3b4a6b"/><stop offset=".7" stop-color="#d98a6a"/><stop offset="1" stop-color="#f2c38b"/></linearGradient></defs>
+    <rect width="300" height="267" fill="url(#cieloG)"/>
+    <circle cx="200" cy="140" r="16" fill="#fff3d6"/>
+    <path d="M0 267 L70 228 L120 250 L185 210 L240 242 L300 225 L300 400 L0 400 Z" fill="#141418"/>
+    <rect x="0" y="267" width="300" height="133" fill="#0d0d10" opacity=".55"/>
+    <g stroke="#ffffff30" stroke-width="1"><line x1="100" y1="0" x2="100" y2="400"/><line x1="200" y1="0" x2="200" y2="400"/><line x1="0" y1="133" x2="300" y2="133"/><line x1="0" y1="267" x2="300" y2="267"/></g>
+    <rect x="160" y="100" width="80" height="80" fill="none" stroke="${COLOR.guia}" stroke-width="2"/>
+    <circle cx="240" cy="180" r="5" fill="${COLOR.guia}" stroke="#000" stroke-width="1.5"/>
+  </svg>`;
+}
+
+function avisar(texto, error = false) {
+  const e = $('estadoCarga');
+  e.textContent = texto;
+  e.classList.toggle('error', error);
+}
+
+avisar('Cargando el motor de visión…');
+const cargaObjetos = cargarDetectorObjetos()
+  .then((d) => { detObjetos = d; avisar('Listo.'); })
+  .catch((e) => { console.error(e); avisar('No pude cargar el detector de objetos: igual analizo la imagen.', true); });
+// El de pose solo se carga si se usa el modo Personas.
+function pedirPose() {
+  if (!cargaPose) {
+    cargaPose = cargaObjetos.then(() => cargarDetectorPose())
+      .then((d) => { detPose = d; })
+      .catch((e) => { console.error(e); });
+  }
+  return cargaPose;
+}
+
+async function abrirCamara() {
+  pedirSensores();
+  try {
+    await iniciarCamara();
+    mostrarCamara();
+  } catch (e) {
+    console.error(e);
+    if (!window.isSecureContext) avisar('La cámara solo funciona por https:// o en localhost.', true);
+    else if (e.name === 'NotAllowedError') avisar('Necesito permiso para usar la cámara.', true);
+    else avisar('No pude abrir la cámara: ' + e.message, true);
+  }
+}
+
+async function iniciarCamara() {
+  if (flujo) flujo.getTracks().forEach((t) => t.stop());
+  const video = fuente && fuente.tipo === 'video' ? fuente.el : document.createElement('video');
+  video.playsInline = true; video.muted = true; video.setAttribute('playsinline', ''); video.setAttribute('muted', '');
+  try {
+    flujo = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: estado.frontal ? 'user' : 'environment', width: { ideal: 1920 }, height: { ideal: 1440 } },
+    });
+  } catch (e) {
+    // Compus sin cámara trasera o con cámaras virtuales: cualquier cámara sirve.
+    if (e.name !== 'NotFoundError' && e.name !== 'OverconstrainedError') throw e;
+    flujo = await navigator.mediaDevices.getUserMedia({ audio: false, video: true });
+  }
+  video.srcObject = flujo;
+  await video.play();
+  usarFuente({ el: video, tipo: 'video' });
+}
+
+async function abrirFoto(archivo) {
+  const img = new Image();
+  img.src = URL.createObjectURL(archivo);
+  await img.decode();
+  if (flujo) { flujo.getTracks().forEach((t) => t.stop()); flujo = null; }
+  estado.frontal = false;
+  usarFuente({ el: img, tipo: 'imagen' });
+  mostrarCamara();
+}
+
+function usarFuente(f) {
+  if (fuente && fuente.el !== f.el) fuente.el.remove();
+  fuente = f;
+  if (f.el.parentNode !== vivo) vivo.append(f.el);
+  vivo.classList.toggle('espejo', estado.frontal);
+  reiniciarAnalisis();
+}
+
+function reiniciarAnalisis() {
+  vista = { x: 0, y: 0, w: 1, h: 1 }; vistaMeta = null; vistaColocada = '';
+  crudos = null; ultimoTiempoVideo = -1; imagenPendiente = true;
+  Object.assign(escena, { r: null, objetos: [], ultimoObjetos: -1e9, ultimoAnalisis: -1e9, pedirVista: false, dibujada: null, sucio: true, presetVisto: null, presetVeces: 0 });
+  analista.reiniciar();
+  if (fijar.fase !== 'libre') { cambiarFase('libre'); fijar.caja = fijar.objetivo = fijar.arrastre = null; }
+  pintarZooms();
+}
+
+function mostrarCamara() {
+  $('inicio').hidden = true;
+  $('camara').hidden = false;
+  ajustarCuadro();
+  pintarZooms();
+  if (estado.modo === 'personas') pedirPose();
+}
+
+// ---------- Sensores (nivel) ----------
+
+function pedirSensores() {
+  const DM = window.DeviceMotionEvent;
+  if (DM && typeof DM.requestPermission === 'function') {
+    DM.requestPermission().then((r) => { if (r === 'granted') escucharMovimiento(); }).catch(() => {});
+  } else escucharMovimiento();
+}
+
+let escuchando = false;
+function escucharMovimiento() {
+  if (escuchando) return;
+  escuchando = true;
+  window.addEventListener('devicemotion', (e) => {
+    const g = e.accelerationIncludingGravity;
+    if (!g || g.x === null || g.y === null) return;
+    let a = (Math.atan2(g.x, g.y) * 180) / Math.PI;
+    if (a > 90) a -= 180;
+    if (a < -90) a += 180;
+    // Acostado sobre la mesa o en horizontal: el nivel no aplica.
+    if (Math.abs(g.z || 0) > 7.5 || Math.abs(a) > 45) { estado.nivel = null; return; }
+    const antes = estado.nivel;
+    estado.nivel = antes === null ? a : antes * 0.8 + a * 0.2;
+    if (antes === null || Math.abs(estado.nivel - antes) > 0.3) escena.sucio = true;
+  });
+}
+
+// ---------- Bucle principal ----------
+
+function ajustarCuadro() {
+  const caja = $('escenario').getBoundingClientRect();
+  const r = proporcion();
+  const margen = 0;
+  let w = Math.min(caja.width - margen * 2, (caja.height - margen * 2) * r);
+  let h = w / r;
+  w = Math.max(1, Math.floor(w)); h = Math.max(1, Math.floor(h));
+  const cuadro = $('cuadro');
+  cuadro.style.width = w + 'px';
+  cuadro.style.height = h + 'px';
+  cuadroW = w; cuadroH = h;
+  dpr = Math.min(window.devicePixelRatio || 1, 2);
+  lc.width = Math.round(w * dpr); lc.height = Math.round(h * dpr);
+  vistaColocada = ''; escena.sucio = true;
+}
+new ResizeObserver(ajustarCuadro).observe($('escenario'));
+
+// Ubica el video para que la parte `vista` del campo llene el cuadro.
+function colocarVista() {
+  const [sw, sh] = dims();
+  const r = rectFuente();
+  const s = cuadroW / r.w;
+  const t = `translate3d(${(-r.x * s).toFixed(2)}px,${(-r.y * s).toFixed(2)}px,0) scale(${s.toFixed(5)})`;
+  const clave = `${sw}x${sh} ${t}`;
+  if (clave === vistaColocada) return;
+  vistaColocada = clave;
+  const el = fuente.el;
+  el.style.width = sw + 'px'; el.style.height = sh + 'px';
+  el.style.transform = t;
+}
+
+// Animación por tiempo (no por cuadro): tarda lo mismo en un celular lento.
+let ultimoCuadro = 0;
+function animarVista(ahora) {
+  const dt = Math.min(200, ultimoCuadro ? ahora - ultimoCuadro : 16);
+  ultimoCuadro = ahora;
+  if (!vistaMeta) return;
+  const k = 1 - Math.exp(-dt / 90);
+  for (const p of ['x', 'y', 'w', 'h']) vista[p] += (vistaMeta[p] - vista[p]) * k;
+  escena.sucio = true;
+  if (Math.abs(vista.w - vistaMeta.w) < 0.002 && Math.abs(vista.x - vistaMeta.x) < 0.002 && Math.abs(vista.y - vistaMeta.y) < 0.002) {
+    vista = { ...vistaMeta }; vistaMeta = null; pintarZooms();
+    escena.pedirVista = true; // el consejo depende de la vista: recalcularlo ya
+  }
+}
+
+function bucle(ahora) {
+  requestAnimationFrame(bucle);
+  if (!fuente || $('camara').hidden) return;
+  const [w, h] = dims();
+  if (!w || !h) return;
+  animarVista(ahora);
+  colocarVista();
+  const cuadroNuevo = fuente.tipo === 'video' ? fuente.el.currentTime !== ultimoTiempoVideo : imagenPendiente;
+  if (estado.modo === 'escena') {
+    cicloEscena(ahora, cuadroNuevo);
+    pintarEscena(ahora);
+  } else {
+    if (detPose && cuadroNuevo && (fuente.tipo === 'imagen' || ahora - ultimaPose > CADA_POSE)) {
+      ultimoTiempoVideo = fuente.el.currentTime; imagenPendiente = false; ultimaPose = ahora;
+      try { procesarPose(detPose.detectForVideo(fuente.el, siguienteTs())); } catch (e) { console.error(e); }
+    }
+    pintarPersona(crudos ? aCuadro(w, h, rectFuente()) : null, ahora);
+  }
+}
+
+// ---------- Modo Escena ----------
+
+// Detector de objetos sobre una copia chica del campo: menos datos para pasar
+// y las cajas salen directo en coordenadas del campo. Corre en paralelo (en un
+// Worker si se pudo): el análisis usa los últimos objetos que haya.
+let detectandoObjetos = false;
+function detectarObjetos(ahora) {
+  const c = campo();
+  const OW = OBJETOS_ANCHO, OH = Math.round(OBJETOS_ANCHO / proporcion());
+  if (lo.width !== OW || lo.height !== OH) { lo.width = OW; lo.height = OH; }
+  co.drawImage(fuente.el, c.x, c.y, c.w, c.h, 0, 0, OW, OH);
+  const imagen = co.getImageData(0, 0, OW, OH);
+  const t0 = performance.now(), fuenteAntes = fuente;
+  detectandoObjetos = true; escena.ultimoObjetos = ahora;
+  return detObjetos.detectar(imagen).then((lista) => {
+    if (fuente !== fuenteAntes) return;
+    escena.objetos = lista.map((o) => ({ x: o.x / OW, y: o.y / OH, w: o.w / OW, h: o.h / OH, score: o.score, categoria: o.categoria, nombre: NOMBRES[o.categoria] || o.categoria }))
+      .filter((o) => o.x < 1 && o.y < 1 && o.x + o.w > 0 && o.y + o.h > 0);
+    // Cada cuánto: según lo que tarde en este equipo (entre 0,3 y 1,5 s).
+    const dt = performance.now() - t0;
+    escena.cadaObjetos = Math.min(1500, Math.max(300, escena.cadaObjetos * 0.7 + dt * (detObjetos.enWorker ? 3 : 12) * 0.3));
+  }).catch((e) => console.error(e)).finally(() => { detectandoObjetos = false; });
+}
+
+function cicloEscena(ahora, cuadroNuevo) {
+  cicloFijar(ahora);
+  // Con el cuadro propuesto o fijado no hace falta seguir analizando.
+  if (fijar.fase !== 'libre' && fijar.fase !== 'escaneando') return;
+  if (analista.ocupado || vistaMeta) return;
+  const esVideo = fuente.tipo === 'video';
+  // Con una foto, primero los objetos y después el análisis (una sola vez).
+  if (!esVideo && imagenPendiente && detObjetos && escena.ultimoObjetos < 0) {
+    if (!detectandoObjetos) detectarObjetos(ahora);
+    return;
+  }
+  if (!esVideo && detectandoObjetos) return;
+  const nuevo = esVideo ? cuadroNuevo && ahora - escena.ultimoAnalisis > CADA_ANALISIS : imagenPendiente;
+  const base = { vista: { ...vista }, zoomMax: zoomMax(), estilo: estado.estilo, nivel: estado.nivel };
+  if (nuevo) {
+    ultimoTiempoVideo = fuente.el.currentTime; imagenPendiente = false;
+    if (detObjetos && !detectandoObjetos && esVideo && ahora - escena.ultimoObjetos > escena.cadaObjetos) detectarObjetos(ahora);
+    const c = campo();
+    const MW = MAPA_ANCHO, MH = Math.round(MAPA_ANCHO / proporcion());
+    if (lm.width !== MW || lm.height !== MH) { lm.width = MW; lm.height = MH; }
+    cm.drawImage(fuente.el, c.x, c.y, c.w, c.h, 0, 0, MW, MH);
+    const px = cm.getImageData(0, 0, MW, MH).data;
+    escena.ultimoAnalisis = ahora; escena.pedirVista = false;
+    recibir(analista.pedir({ ...base, rgba: px, w: MW, h: MH, objetos: escena.objetos, suavizar: esVideo }, [px.buffer]));
+  } else if (escena.pedirVista && escena.r) {
+    escena.pedirVista = false;
+    recibir(analista.pedir(base));
+  }
+}
+
+async function recibir(promesa) {
+  let r;
+  try { r = await promesa; } catch (e) { console.error(e); return; }
+  if (!r) { imagenPendiente = fuente && fuente.tipo === 'imagen'; return; }
+  escena.r = r; escena.sucio = true; escena.recibidoEn = performance.now();
+  // Si mientras tanto cambió la vista o el estilo, se recalcula el consejo.
+  if (r.estilo !== estado.estilo || Math.abs(r.vista.w - vista.w) > 0.003 || Math.abs(r.vista.x - vista.x) > 0.003 || Math.abs(r.vista.y - vista.y) > 0.003) escena.pedirVista = true;
+  // Preset sugerido: tiene que repetirse unos cuadros para no saltar.
+  const id = r.preset ? r.preset.id : null;
+  escena.presetVeces = id === escena.presetVisto ? escena.presetVeces + 1 : 1;
+  escena.presetVisto = id;
+  if ((escena.presetVeces >= 3 || fuente.tipo === 'imagen') && id !== escena.presetSugerido) {
+    escena.presetSugerido = id; escena.tipHasta = performance.now() + 4000; pintarControles();
+  }
+  const disp = r.disponibles.join(',');
+  if (disp !== escena.disponibles) { escena.disponibles = disp; pintarControles(); }
+}
+
+// Del campo a la vista en pantalla (con espejo para la cámara frontal).
+function aVista(o) {
+  let x = (o.x - vista.x) / vista.w;
+  const y = (o.y - vista.y) / vista.h, w = o.w / vista.w, h = o.h / vista.h;
+  if (estado.frontal) x = 1 - x - w;
+  return { ...o, x, y, w, h };
+}
+// De la pantalla (0..1 del cuadro) al campo.
+function aCampo(u, v) {
+  if (estado.frontal) u = 1 - u;
+  return [vista.x + u * vista.w, vista.y + v * vista.h];
+}
+
+// ---------- Escanear, ajustar y fijar ----------
+//
+// libre       → análisis continuo; el consejo dice cómo mejorar y el botón ✦ brilla.
+// escaneando  → ✦ tocado: se espera un análisis nuevo (con una barrida en pantalla).
+// ajustando   → aparece el cuadro sugerido; la esquina cambia el tamaño (= zoom),
+//               arrastrarlo lo mueve; al soltar se reacomoda y se fija.
+// fijado      → la vista hace zoom al cuadro y lo sigue aunque se mueva la mano
+//               (seguimiento de movimiento); si el cuadro se sale de lo que ve
+//               la cámara, indica hacia dónde moverla.
+
+const lt = document.createElement('canvas');
+const ct = lt.getContext('2d', { willReadFrequently: true });
+const RASTREO_ANCHO = 96, CADA_RASTREO = 45;
+const fijar = { fase: 'libre', desde: 0, caja: null, base: null, objetivo: null, arrastre: null, ultimaInteraccion: 0, ultimoRastreo: 0, pedidoDesde: 0, apuntando: false };
+
+function cambiarFase(fase) {
+  fijar.fase = fase; fijar.desde = performance.now(); escena.sucio = true; consejoMostrado = '';
+  const b = $('botonEscanear');
+  const activo = fase !== 'libre';
+  b.classList.toggle('activo', activo);
+  b.setAttribute('aria-label', activo ? 'Cancelar' : 'Buscar la mejor foto');
+  b.textContent = activo ? '✕' : '✦';
+}
+
+function escanear() {
+  if (estado.modo !== 'escena' || !fuente) return;
+  if (fijar.fase !== 'libre') { soltarFijado(); return; }
+  cambiarFase('escaneando');
+  fijar.pedidoDesde = performance.now();
+  escena.ultimoAnalisis = -1e9; // análisis nuevo ya mismo
+}
+
+function soltarFijado() {
+  cambiarFase('libre');
+  fijar.caja = fijar.objetivo = fijar.arrastre = null;
+  fijar.apuntando = false;
+  vistaMeta = { x: 0, y: 0, w: 1, h: 1 };
+}
+
+// Llega un análisis mientras se escanea: se propone el cuadro.
+function proponerCuadro(r) {
+  const c = r.sugerido && r.consejo.mostrarSugerencia ? r.sugerido.caja : { ...vista };
+  fijar.caja = { ...c };
+  fijar.total = r.sugerido && r.consejo.mostrarSugerencia ? r.sugerido.total : r.consejo.puntaje;
+  fijar.descripcion = r.descripcion || null;
+  fijar.ultimaInteraccion = performance.now();
+  cambiarFase('ajustando');
+}
+
+async function fijarCuadro() {
+  if (fijar.fase !== 'ajustando') return;
+  const pedida = { ...fijar.caja };
+  cambiarFase('fijando');
+  // Con el tamaño elegido, el analizador busca la mejor posición cerca.
+  let caja = pedida;
+  try {
+    const r = await analista.pedir({ refinar: pedida, estilo: estado.estilo });
+    if (r && r.refinada) { caja = r.refinada.caja; fijar.total = r.refinada.total; fijar.descripcion = r.descripcion || fijar.descripcion; }
+  } catch (e) { console.error(e); }
+  if (fijar.fase !== 'fijando') return;
+  fijar.caja = caja; fijar.base = { ...caja }; fijar.objetivo = { ...caja };
+  analista.reiniciarRastreo();
+  // Si el cuadro se sale de lo que ve la cámara, primero hay que apuntar:
+  // la vista queda abierta y se marca hacia dónde mover el celular.
+  fijar.apuntando = desvio(caja) > 0.03;
+  vistaMeta = fijar.apuntando ? { x: 0, y: 0, w: 1, h: 1 } : limitarAlCampo(caja);
+  cambiarFase('fijado');
+}
+
+const limitarAlCampo = (c) => ({ x: Math.min(1 - c.w, Math.max(0, c.x)), y: Math.min(1 - c.h, Math.max(0, c.y)), w: c.w, h: c.h });
+
+// Seguimiento: el objetivo se mueve con el contenido de la escena y la vista lo sigue.
+let rastreando = false;
+function rastrear(ahora) {
+  if (fuente.tipo !== 'video' || rastreando || ahora - fijar.ultimoRastreo < CADA_RASTREO) return;
+  fijar.ultimoRastreo = ahora;
+  const c = campo();
+  const TW = RASTREO_ANCHO, TH = Math.round(RASTREO_ANCHO / proporcion());
+  if (lt.width !== TW || lt.height !== TH) { lt.width = TW; lt.height = TH; }
+  ct.drawImage(fuente.el, c.x, c.y, c.w, c.h, 0, 0, TW, TH);
+  rastreando = true;
+  analista.rastrear(ct.getImageData(0, 0, TW, TH).data, TW, TH).then((mov) => {
+    if (fijar.fase !== 'fijado' || !mov) return;
+    fijar.objetivo = { ...fijar.base, x: fijar.base.x + mov.x, y: fijar.base.y + mov.y };
+    escena.sucio = true;
+  }).catch((e) => console.error(e)).finally(() => { rastreando = false; });
+}
+
+// Cuánto se sale el cuadro del campo de la cámara (en fracción del campo).
+function desvio(c) {
+  const m = limitarAlCampo(c);
+  return Math.max(Math.abs(c.x - m.x), Math.abs(c.y - m.y));
+}
+// Con histéresis: entra a "apuntar" si se sale más de 3 %, y sale al quedar adentro.
+function actualizarApuntado() {
+  const d = desvio(fijar.objetivo);
+  if (fijar.apuntando && d < 0.01) {
+    fijar.apuntando = false;
+    vistaMeta = limitarAlCampo(fijar.objetivo); // centrado: ahora sí, zoom al cuadro
+  } else if (!fijar.apuntando && d > 0.03) {
+    fijar.apuntando = true;
+    vistaMeta = { x: 0, y: 0, w: 1, h: 1 };
+  }
+}
+// La vista sigue al objetivo suave en cada cuadro de pantalla.
+function seguirObjetivo(dt) {
+  if (fijar.fase !== 'fijado' || !fijar.objetivo) return;
+  actualizarApuntado();
+  if (fijar.apuntando) return;
+  if (vistaMeta) return; // primero termina el zoom de entrada; después lo sigue
+  const meta = limitarAlCampo(fijar.objetivo);
+  const k = 1 - Math.exp(-dt / 60);
+  const n = {};
+  for (const p of ['x', 'y', 'w', 'h']) n[p] = vista[p] + (meta[p] - vista[p]) * k;
+  if (Math.abs(n.x - vista.x) + Math.abs(n.y - vista.y) + Math.abs(n.w - vista.w) > 1e-5) { vista = n; escena.sucio = true; }
+}
+
+// Toques sobre el cuadro: esquina = tamaño, adentro = mover, tocar sin mover = fijar.
+function puntoToque(e) {
+  const b = lc.getBoundingClientRect();
+  return { u: (e.clientX - b.left) / b.width, v: (e.clientY - b.top) / b.height, w: b.width, h: b.height };
+}
+lc.addEventListener('pointerdown', (e) => {
+  if (estado.modo !== 'escena') return;
+  if (fijar.fase === 'libre') {
+    // Tocar el visor en libre también escanea (como ✦).
+    escanear(); return;
+  }
+  if (fijar.fase !== 'ajustando' || !fijar.caja) return;
+  const p = puntoToque(e), d = aVista(fijar.caja);
+  const esquina = posEsquina(d);
+  const cerca = Math.hypot((p.u - esquina.u) * p.w, (p.v - esquina.v) * p.h) < 36;
+  const adentro = p.u > d.x && p.u < d.x + d.w && p.v > d.y && p.v < d.y + d.h;
+  if (!cerca && !adentro) return;
+  lc.setPointerCapture(e.pointerId);
+  const [cx, cy] = [fijar.caja.x + fijar.caja.w / 2, fijar.caja.y + fijar.caja.h / 2];
+  fijar.arrastre = { tipo: cerca ? 'tamano' : 'mover', u0: p.u, v0: p.v, caja0: { ...fijar.caja }, centro: [cx, cy], movido: false };
+  fijar.ultimaInteraccion = performance.now();
+});
+lc.addEventListener('pointermove', (e) => {
+  const a = fijar.arrastre;
+  if (!a) return;
+  const p = puntoToque(e);
+  if (Math.hypot((p.u - a.u0) * p.w, (p.v - a.v0) * p.h) > 6) a.movido = true;
+  if (!a.movido) return;
+  const [qx, qy] = aCampo(p.u, p.v), [q0x, q0y] = aCampo(a.u0, a.v0);
+  if (a.tipo === 'tamano') {
+    // Tamaño centrado (la esquina se aleja o se acerca del centro).
+    const r0 = Math.max(Math.abs(q0x - a.centro[0]), Math.abs(q0y - a.centro[1]));
+    const r1 = Math.max(Math.abs(qx - a.centro[0]), Math.abs(qy - a.centro[1]));
+    const s = Math.min(1, Math.max(1 / zoomMax(), a.caja0.w * (r1 / Math.max(r0, 0.02))));
+    fijar.caja = { x: a.centro[0] - s / 2, y: a.centro[1] - s / 2, w: s, h: s };
+  } else {
+    fijar.caja = { ...a.caja0, x: a.caja0.x + (qx - q0x), y: a.caja0.y + (qy - q0y) };
+  }
+  fijar.ultimaInteraccion = performance.now();
+  escena.sucio = true;
+});
+const terminarArrastre = () => {
+  const a = fijar.arrastre;
+  if (!a) return;
+  fijar.arrastre = null;
+  fijarCuadro(); // "se fija al soltar"
+};
+lc.addEventListener('pointerup', terminarArrastre);
+lc.addEventListener('pointercancel', terminarArrastre);
+
+function cicloFijar(ahora) {
+  if (fijar.fase === 'escaneando') {
+    // Se espera un análisis pedido después de tocar ✦, y que la barrida se vea un instante.
+    const r = escena.r;
+    const listo = r && (fuente.tipo === 'imagen' || escena.recibidoEn > fijar.pedidoDesde);
+    if (listo && ahora - fijar.desde > 650) proponerCuadro(r);
+    escena.sucio = true;
+  } else if (fijar.fase === 'ajustando') {
+    if (!fijar.arrastre && ahora - fijar.ultimaInteraccion > 6000) fijarCuadro();
+    escena.sucio = true;
+  } else if (fijar.fase === 'fijado') { rastrear(ahora); seguirObjetivo(Math.min(100, ahora - (fijar.ultimoCuadro || ahora))); }
+  fijar.ultimoCuadro = ahora;
+}
+
+// Consejo mientras está fijado: hacia dónde mover el celular, o listo.
+function consejoFijado() {
+  const o = fijar.objetivo, m = limitarAlCampo(o);
+  if (fijar.apuntando) {
+    const dx = o.x - m.x, dy = o.y - m.y, partes = [];
+    if (Math.abs(dx) > 0.01) partes.push((dx > 0) !== estado.frontal ? 'a la derecha' : 'a la izquierda');
+    if (Math.abs(dy) > 0.01) partes.push(dy > 0 ? 'abajo' : 'arriba');
+    const hacia = partes.length === 1 && !partes[0].startsWith('a la') ? 'hacia ' + partes[0] : partes.join(' y ');
+    return { texto: `Mové el celular ${hacia || 'un poco'}`, listo: false, apuntando: true };
+  }
+  if (vistaMeta) return { texto: 'Centrado · encuadrando…', listo: false, apuntando: false };
+  const d = fijar.descripcion;
+  return { texto: d && d.consejo ? d.consejo : '¡Listo! Sacá la foto', listo: true, apuntando: false };
+}
+
+// Línea punteada de la mira al centro del cuadro: por dónde ir.
+function dibujarCamino(ctx, W, H, d) {
+  const px = ctx.dpr || 1;
+  const x = (d.x + d.w / 2) * W, y = (d.y + d.h / 2) * H;
+  ctx.save();
+  ctx.strokeStyle = COLOR.guia; ctx.lineWidth = 2 * px;
+  ctx.setLineDash([6 * px, 6 * px]); ctx.lineDashOffset = -((performance.now() / 40) % (12 * px));
+  ctx.shadowColor = 'rgba(0,0,0,0.5)'; ctx.shadowBlur = 3;
+  ctx.beginPath(); ctx.moveTo(W / 2, H / 2); ctx.lineTo(x, y); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = COLOR.guia;
+  ctx.beginPath(); ctx.arc(x, y, 4 * px, 0, 2 * Math.PI); ctx.fill();
+  ctx.restore();
+}
+
+function dibujarMira(ctx, W, H, ok) {
+  const d = ctx.dpr || 1, x = W / 2, y = H / 2, r = 11 * d;
+  ctx.save();
+  ctx.strokeStyle = ok ? COLOR.listo : COLOR.guia;
+  ctx.lineWidth = 2 * d;
+  ctx.shadowColor = 'rgba(0,0,0,0.5)'; ctx.shadowBlur = 4;
+  ctx.beginPath(); ctx.moveTo(x - r, y); ctx.lineTo(x + r, y); ctx.moveTo(x, y - r); ctx.lineTo(x, y + r); ctx.stroke();
+  ctx.restore();
+}
+
+// Esquina para cambiar el tamaño, en coordenadas de la vista. Si el cuadro se
+// sale de la pantalla, la manija queda en el borde visible para poder agarrarla.
+function posEsquina(d) {
+  // Abajo quedan los botones de zoom y ✦: la manija no baja tanto.
+  const u = Math.min(0.94, Math.max(0.06, estado.frontal ? d.x : d.x + d.w));
+  const v = Math.min(1 - 78 / cuadroH, Math.max(0.12, d.y + d.h));
+  return { u, v };
+}
+
+// Distancia focal equivalente (la cámara principal del iPhone es de 24 mm).
+const milimetros = (z) => `${Math.round(24 * z)} mm`;
+
+function dibujarEsquina(ctx, W, H, c) {
+  const d = ctx.dpr || 1;
+  const e = posEsquina(c), x = e.u * W, y = e.v * H;
+  ctx.save();
+  ctx.fillStyle = COLOR.guia; ctx.strokeStyle = '#111'; ctx.lineWidth = 2 * d;
+  ctx.beginPath(); ctx.arc(x, y, 8 * d, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+  ctx.restore();
+}
+
+// Barrida mientras escanea: una franja suave que recorre el visor.
+function dibujarBarrida(ctx, W, H, t) {
+  const y = ((t % 900) / 900) * H;
+  const g = ctx.createLinearGradient(0, y - 60 * (ctx.dpr || 1), 0, y);
+  g.addColorStop(0, 'rgba(245,197,24,0)'); g.addColorStop(1, 'rgba(245,197,24,0.28)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, y - 60 * (ctx.dpr || 1), W, 60 * (ctx.dpr || 1));
+}
+
+function pintarEscena(ahora) {
+  const r = escena.r, k = r ? r.consejo : null;
+  const fase = fijar.fase;
+  let texto, listo = false, inmediato = false, puntaje = k && k.puntaje ? k.puntaje : '–';
+  if (fase !== 'libre' && fase !== 'escaneando' && fijar.total) puntaje = fijar.total;
+  if (fase === 'escaneando') texto = ahora - fijar.desde < 350 ? 'Quedate quieto…' : 'Buscando tu foto…';
+  else if (fase === 'ajustando') texto = 'Ajustá el tamaño con la esquina · se fija al soltar';
+  else if (fase === 'fijando') texto = 'Encuadrando…';
+  else if (fase === 'fijado') { const f = consejoFijado(); texto = f.texto; listo = f.listo; inmediato = !f.apuntando; }
+  else if (!k) texto = detObjetos ? 'Apuntá la cámara y tocá ✦' : 'Cargando…';
+  else {
+    texto = k.mostrarSugerencia ? `${k.texto} · o tocá ✦` : k.texto;
+    listo = k.listo;
+  }
+  mostrarConsejo(texto, ahora, inmediato);
+  const progreso = progresoAuto(listo && !vistaMeta, ahora);
+  $('botonEscanear').classList.toggle('hay', fase === 'libre' && !!(k && k.mostrarSugerencia));
+
+  if (progreso > 0) escena.sucio = true;
+  // El filtro sugerido se anuncia unos segundos; después queda el punto en su botón.
+  const conTip = r && r.preset && escena.presetSugerido && escena.presetSugerido !== estado.presetId && ahora < (escena.tipHasta || 0);
+  if (conTip) escena.sucio = true;
+  if (!escena.sucio) return;
+  escena.sucio = false;
+
+  const W = lc.width, H = lc.height;
+  cc.clearRect(0, 0, W, H);
+  cc.dpr = dpr;
+  dibujarGrilla(cc, W, H);
+  if (k && fase !== 'fijado') {
+    const hz = r.horizonte;
+    if (hz) {
+      const yEn = (xc) => (hz.y + hz.pendiente * (xc - 0.5) - vista.y) / vista.h;
+      let y0 = yEn(vista.x), y1 = yEn(vista.x + vista.w);
+      if (estado.frontal) [y0, y1] = [y1, y0];
+      if (Math.max(y0, y1) > 0.02 && Math.min(y0, y1) < 0.98) dibujarHorizonte(cc, W, H, y0, y1, Math.abs(hz.angulo) < 2);
+    }
+    const vistos = r.objetos.map(aVista);
+    if (vistos.length && fase === 'libre') dibujarObjetos(cc, W, H, [vistos[0]], vistos[0]);
+  }
+  if (fase === 'escaneando') dibujarBarrida(cc, W, H, ahora - fijar.desde);
+  if ((fase === 'ajustando' || fase === 'fijando') && fijar.caja) {
+    const d = aVista(fijar.caja);
+    const desc = fijar.descripcion ? fijar.descripcion.texto + ' · ' : '';
+    dibujarSugerencia(cc, W, H, d, desc + milimetros(1 / fijar.caja.w));
+    dibujarEsquina(cc, W, H, d);
+  }
+  if (fase === 'fijado' && fijar.objetivo) {
+    const f = consejoFijado();
+    // Apuntando: el cuadro donde quedó, con su nombre, y el camino desde la mira.
+    if (f.apuntando) {
+      const d = aVista(fijar.objetivo);
+      dibujarSugerencia(cc, W, H, d, ''); // el nombre ya está en la píldora
+      dibujarCamino(cc, W, H, d);
+      escena.sucio = true; // la línea punteada avanza
+    }
+    dibujarMira(cc, W, H, f.listo);
+  }
+  dibujarNivel(cc, W, H, estado.nivel);
+  if (progreso > 0) { cc.fillStyle = COLOR.listo; cc.fillRect(0, H - 4 * dpr, W * Math.min(1, progreso), 4 * dpr); }
+
+  pintarPildora(fase === 'fijado' && fijar.objetivo ? consejoFijado() : null);
+  $('puntaje').textContent = puntaje;
+  $('consejo').classList.toggle('listo', listo);
+  $('botonDisparar').classList.toggle('listo', listo);
+  const tip = $('tipPose');
+  const textoTip = conTip
+    ? `Filtro sugerido: ${PRESETS.find((p) => p.id === escena.presetSugerido).nombre} (${r.preset.motivo})`
+    : fase === 'libre' && k && k.nombre ? `Sujeto: ${k.nombre}` : '';
+  tip.hidden = !textoTip;
+  tip.textContent = textoTip;
+}
+
+// Píldora arriba del visor mientras está fijado: qué se encuadra y si está listo.
+let pildoraPintada = '';
+function pintarPildora(f) {
+  const el = $('pildora');
+  const desc = fijar.descripcion ? fijar.descripcion.texto : '';
+  const estadoP = !f ? '' : f.listo ? 'Listo' : f.apuntando ? 'Apuntá' : 'Encuadrando';
+  const clave = f ? `${desc}|${estadoP}` : '';
+  if (clave === pildoraPintada) return;
+  pildoraPintada = clave;
+  el.hidden = !f;
+  $('insignias').hidden = !!f;
+  if (!f) return;
+  el.classList.toggle('listo', !!f.listo);
+  el.innerHTML = '';
+  if (desc) { const s = document.createElement('span'); s.textContent = desc[0].toUpperCase() + desc.slice(1); el.append(s); }
+  const b = document.createElement('b'); b.textContent = estadoP; el.append(b);
+}
+
+// Atajo para pruebas: fija directamente el cuadro sugerido.
+function aplicarSugerencia() {
+  const r = escena.r;
+  if (!r || !r.sugerido || !r.consejo.mostrarSugerencia) return false;
+  proponerCuadro(r);
+  fijarCuadro();
+  return true;
+}
+
+function formatoZoom(z) { return '×' + (Math.round(z * 10) / 10).toString().replace('.', ','); }
+
+function irAZoom(z) {
+  if (fijar.fase !== 'libre') cambiarFase('libre');
+  const w = 1 / z;
+  const cx = vista.x + vista.w / 2, cy = vista.y + vista.h / 2;
+  const x = Math.min(1 - w, Math.max(0, cx - w / 2)), y = Math.min(1 - w, Math.max(0, cy - w / 2));
+  vistaMeta = { x, y, w, h: w };
+}
+
+function pintarZooms() {
+  const zm = zoomMax();
+  const actual = 1 / (vistaMeta ? vistaMeta.w : vista.w);
+  const opciones = ZOOMS_UI.filter((z) => z <= zm + 1e-6);
+  // Como en iOS: el botón activo muestra el zoom real ("2,3×"), los otros solo el número.
+  let activo = 0;
+  opciones.forEach((z, i) => { if (actual >= z - 0.05) activo = i; });
+  $('zooms').innerHTML = opciones.map((z, i) => {
+    const n = (i === activo ? Math.round(actual * 10) / 10 : z).toString().replace('.', ',');
+    return `<button type="button" data-zoom="${z}" aria-pressed="${i === activo}">${i === activo ? n + '×' : n}</button>`;
+  }).join('');
+}
+
+// ---------- Modo personas ----------
+
+function procesarPose(res) {
+  const lmk = res && res.landmarks && res.landmarks[0];
+  if (!lmk) {
+    if (++sinPersona > 3) crudos = null; // tolera algún cuadro perdido
+    return;
+  }
+  sinPersona = 0;
+  const a = fuente.tipo === 'imagen' || !crudos ? 1 : 0.55;
+  crudos = lmk.map((p, i) => {
+    const v = p.visibility ?? 1;
+    if (a === 1) return { x: p.x, y: p.y, v };
+    const q = crudos[i];
+    return { x: q.x + (p.x - q.x) * a, y: q.y + (p.y - q.y) * a, v: q.v + (v - q.v) * a };
+  });
+}
+
+function aCuadro(w, h, rec) {
+  return crudos.map((p) => {
+    let x = (p.x * w - rec.x) / rec.w;
+    const y = (p.y * h - rec.y) / rec.h;
+    if (estado.frontal) x = 1 - x;
+    return { x, y, v: p.v };
+  });
+}
+
+function pintarPersona(puntos, ahora) {
+  const W = lc.width, H = lc.height;
+  cc.clearRect(0, 0, W, H);
+  cc.dpr = dpr;
+  const aspecto = proporcion();
+  const pose = poseElegida();
+  const plantilla = pose ? PLANTILLAS.get(pose.id) : null;
+  const comparacion = pose && puntos ? compararPose(puntos, pose, aspecto) : null;
+  analisis = analizar(puntos, {
+    modo: estado.plano, aspecto, composicion: estado.composicion, frontal: estado.frontal,
+    nivel: estado.nivel, plantilla, puntajePose: comparacion ? comparacion.puntaje : null,
+  });
+
+  dibujarGrilla(cc, W, H);
+  if (plantilla && analisis.objetivo.fantasma) dibujarFantasma(cc, W, H, plantilla, analisis.objetivo.fantasma, analisis.listo ? 0.3 : 0.5);
+  const progreso = progresoAuto(analisis.listo, ahora);
+  dibujarCaja(cc, W, H, analisis.objetivo.caja, analisis.listo ? COLOR.listo : COLOR.guia, progreso);
+  if (puntos) dibujarEsqueleto(cc, W, H, puntos, comparacion ? comparacion.segmentos : []);
+  dibujarNivel(cc, W, H, estado.nivel);
+
+  mostrarConsejo(detPose ? analisis.consejo : 'Cargando el coach de personas…', ahora);
+  $('puntaje').textContent = analisis.persona ? analisis.puntaje : '–';
+  $('consejo').classList.toggle('listo', analisis.listo);
+  $('botonDisparar').classList.toggle('listo', analisis.listo);
+  $('tipPose').hidden = !pose;
+  $('tipPose').textContent = pose ? pose.tip : '';
+}
+
+// ---------- Comunes ----------
+
+// Disparo automático: hay que sostener el buen encuadre un instante.
+function progresoAuto(listo, ahora) {
+  if (!listo) { listoDesde = 0; return 0; }
+  if (!listoDesde) listoDesde = ahora;
+  if (!estado.auto || fuente.tipo !== 'video') return 0;
+  const p = (ahora - listoDesde) / ESPERA_AUTO;
+  if (p >= 1 && ahora - ultimoDisparo > 2500) { listoDesde = 0; disparar(); }
+  return p;
+}
+
+// Evita que el consejo parpadee: un texto nuevo tiene que sostenerse 350 ms.
+function mostrarConsejo(texto, ahora, inmediato = false) {
+  if (texto === consejoMostrado) { consejoCandidato = texto; return; }
+  if (texto !== consejoCandidato) { consejoCandidato = texto; candidatoDesde = ahora; }
+  if (inmediato || !consejoMostrado || ahora - candidatoDesde > 350) {
+    consejoMostrado = texto;
+    $('textoConsejo').textContent = texto;
+  }
+}
+
+// ---------- Captura y galería ----------
+
+function nombreArchivo() {
+  const f = new Date(), d = (n) => String(n).padStart(2, '0');
+  return `encuadre-${f.getFullYear()}${d(f.getMonth() + 1)}${d(f.getDate())}-${d(f.getHours())}${d(f.getMinutes())}${d(f.getSeconds())}.jpg`;
+}
+
+const nuevoLienzo = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+const aBlob = (c, q) => new Promise((r) => c.toBlob(r, 'image/jpeg', q));
+
+// La foto se guarda sin filtro (`original`) y se revela con el look elegido:
+// así el filtro y el marco se pueden cambiar después de sacarla.
+async function disparar() {
+  if (!fuente) return;
+  const [w] = dims();
+  if (!w) return;
+  ultimoDisparo = performance.now();
+  const rec = rectFuente();
+  const c = nuevoLienzo(Math.round(rec.w), Math.round(rec.h));
+  const g = c.getContext('2d', { willReadFrequently: true });
+  if (estado.frontal) { g.translate(c.width, 0); g.scale(-1, 1); }
+  g.drawImage(fuente.el, rec.x, rec.y, rec.w, rec.h, 0, 0, c.width, c.height);
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  const flash = $('flash');
+  flash.classList.remove('on'); void flash.offsetWidth; flash.classList.add('on');
+  const estabaFijado = fijar.fase === 'fijado';
+  const foto = {
+    original: await aBlob(c, 0.95), presetId: estado.presetId, ajustes: {}, efectos: efectosDe(presetElegido()), marco: 'ninguno', version: 0, nombre: nombreArchivo(), miniaturas: null,
+    info: { estilo: estado.modo === 'escena' ? ESTILOS[estado.estilo].nombre : PLANOS.find(([id]) => id === estado.plano)[1], zoom: 1 / vista.w, fecha: new Date() },
+  };
+  await revelarFoto(foto, c);
+  fotos.unshift(foto);
+  actualizarGaleria(true);
+  if (estabaFijado) { soltarFijado(); abrirVisor(0); }
+}
+
+function textoMarco(f) {
+  const p = PRESETS.find((x) => x.id === f.presetId);
+  return [f.info.estilo, f.info.zoom > 1.05 ? formatoZoom(f.info.zoom) : null, p && p.id !== 'natural' ? p.nombre : null, textoFecha(f.info.fecha)].filter(Boolean).join('  ·  ');
+}
+
+const lookDe = (f) => PRESETS.find((p) => p.id === f.presetId) || PRESETS[0];
+
+// Revela desde el original con look, ajustes, efectos y marco. Si mientras
+// tanto hubo otro cambio (otra versión), este resultado se descarta.
+async function revelarFoto(foto, lienzo = null) {
+  const version = foto.version;
+  let c = lienzo;
+  if (!c) {
+    const bmp = await createImageBitmap(foto.original);
+    c = nuevoLienzo(bmp.width, bmp.height);
+    c.getContext('2d').drawImage(bmp, 0, 0);
+    bmp.close && bmp.close();
+  }
+  revelar(c.getContext('2d', { willReadFrequently: true }), c.width, c.height, componer(lookDe(foto), foto.ajustes, foto.efectos), foto.info.fecha);
+  if (foto.marco !== 'ninguno') c = enmarcar(c, textoMarco(foto), nuevoLienzo, foto.marco);
+  const blob = await aBlob(c, 0.92);
+  if (foto.version !== version) return;
+  if (foto.url) URL.revokeObjectURL(foto.url);
+  foto.blob = blob; foto.url = URL.createObjectURL(blob);
+}
+
+// Miniaturas de cada look, hechas una vez por foto sobre una copia chica.
+async function miniaturas(foto) {
+  if (foto.miniaturas) return foto.miniaturas;
+  const bmp = await createImageBitmap(foto.original);
+  const W = 120, H = Math.round((120 * bmp.height) / bmp.width);
+  foto.miniaturas = {};
+  for (const p of PRESETS) {
+    const c = nuevoLienzo(W, H), g = c.getContext('2d', { willReadFrequently: true });
+    g.drawImage(bmp, 0, 0, W, H);
+    revelar(g, W, H, { ...p, fecha: false }, foto.info.fecha);
+    foto.miniaturas[p.id] = c.toDataURL('image/jpeg', 0.8);
+  }
+  bmp.close && bmp.close();
+  return foto.miniaturas;
+}
+
+function actualizarGaleria(salto = false) {
+  const b = $('botonGaleria');
+  b.classList.toggle('con-foto', fotos.length > 0);
+  b.style.backgroundImage = fotos.length ? `url("${fotos[0].url}")` : '';
+  if (salto) { b.classList.remove('salto'); void b.offsetWidth; b.classList.add('salto'); }
+}
+
+function abrirVisor(i = 0) {
+  if (!fotos.length) return;
+  fotoActual = i;
+  $('visorNota').textContent = '';
+  $('visorLienzo').hidden = true;
+  pintarVisor();
+  if (!$('visor').open) $('visor').showModal();
+}
+
+// ---------- Editor: Looks, Ajustes, Efectos y Marcos ----------
+
+const editor = { pestana: 'looks', ajuste: 'brillo', efecto: 'grano' };
+const conSigno = (v) => (v > 0 ? `+${v}` : String(v));
+
+function rotuloEditor(f) {
+  if (editor.pestana === 'looks') return lookDe(f).nombre;
+  if (editor.pestana === 'marcos') return MARCOS.find((m) => m.id === f.marco).nombre;
+  if (editor.pestana === 'ajustes') return `${AJUSTES.find((a) => a.id === editor.ajuste).nombre}  ${conSigno(f.ajustes[editor.ajuste] || 0)}`;
+  const e = EFECTOS.find((x) => x.id === editor.efecto);
+  return e.id === 'fecha' ? `Fecha  ${f.efectos.fecha ? 'sí' : 'no'}` : `${e.nombre}  ${f.efectos[e.id]}`;
+}
+
+function pintarVisor() {
+  const f = fotos[fotoActual];
+  if ($('visorImagen').getAttribute('src') !== f.url) $('visorImagen').src = f.url;
+  const tira = $('visorTira');
+  tira.hidden = fotos.length < 2;
+  tira.innerHTML = fotos.map((_, i) => `<button type="button" data-i="${i}" aria-label="Foto ${i + 1}" ${i === fotoActual ? 'aria-current="true"' : ''}></button>`).join('');
+  tira.querySelectorAll('button').forEach((b) => { b.style.backgroundImage = `url("${fotos[+b.dataset.i].url}")`; });
+  $('visorTitulo').textContent = fotos.length > 1 ? `${fotoActual + 1} de ${fotos.length}` : 'Foto';
+  $('visorLookNombre').textContent = rotuloEditor(f);
+  const p = editor.pestana;
+  $('visorPestanas').querySelectorAll('button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.pestana === p)));
+  $('visorLooks').hidden = p !== 'looks';
+  $('visorAjuste').hidden = p !== 'ajustes' && p !== 'efectos';
+  $('visorMarcos').hidden = p !== 'marcos';
+
+  if (p === 'looks') {
+    const looks = $('visorLooks');
+    looks.innerHTML = PRESETS.map((x) => `<button type="button" class="look" data-look="${x.id}" aria-pressed="${x.id === f.presetId}" aria-label="${x.nombre}"><span></span></button>`).join('');
+    miniaturas(f).then((m) => {
+      if (fotos[fotoActual] !== f) return;
+      looks.querySelectorAll('button').forEach((b) => { b.querySelector('span').style.backgroundImage = `url("${m[b.dataset.look]}")`; });
+    });
+  } else if (p === 'ajustes' || p === 'efectos') {
+    const lista = p === 'ajustes' ? AJUSTES : EFECTOS, sel = p === 'ajustes' ? editor.ajuste : editor.efecto;
+    const tocado = (x) => (p === 'ajustes' ? !!f.ajustes[x.id] : x.id === 'fecha' ? f.efectos.fecha : f.efectos[x.id] > 0);
+    $('visorOpciones').innerHTML = lista.map((x) => `<button type="button" class="chip${tocado(x) ? ' tocado' : ''}" data-opcion="${x.id}" aria-pressed="${x.id === sel}">${x.nombre}</button>`).join('');
+    const d = $('visorDeslizador');
+    d.hidden = sel === 'fecha';
+    d.min = p === 'ajustes' ? -100 : 0;
+    d.value = p === 'ajustes' ? f.ajustes[sel] || 0 : sel === 'fecha' ? 0 : f.efectos[sel];
+  } else {
+    $('visorMarcos').innerHTML = MARCOS.map((m) => `<button type="button" class="marco" data-marco="${m.id}" aria-pressed="${m.id === f.marco}"><i></i>${m.nombre}</button>`).join('');
+  }
+}
+
+// Vista previa chica mientras se mueve un deslizador; al soltar, se revela entera.
+let previaPedida = false;
+function pedirPrevia() {
+  if (previaPedida) return;
+  previaPedida = true;
+  requestAnimationFrame(async () => {
+    previaPedida = false;
+    const f = fotos[fotoActual];
+    if (!f) return;
+    if (!f.previa) {
+      const bmp = await createImageBitmap(f.original);
+      const W = Math.min(540, bmp.width), H = Math.round((W * bmp.height) / bmp.width);
+      f.previa = nuevoLienzo(W, H);
+      f.previa.getContext('2d').drawImage(bmp, 0, 0, W, H);
+      bmp.close && bmp.close();
+    }
+    let c = nuevoLienzo(f.previa.width, f.previa.height);
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.drawImage(f.previa, 0, 0);
+    revelar(g, c.width, c.height, componer(lookDe(f), f.ajustes, f.efectos), f.info.fecha);
+    if (f.marco !== 'ninguno') c = enmarcar(c, textoMarco(f), nuevoLienzo, f.marco);
+    const l = $('visorLienzo');
+    if (l.width !== c.width || l.height !== c.height) { l.width = c.width; l.height = c.height; }
+    l.getContext('2d').drawImage(c, 0, 0);
+    l.hidden = false;
+  });
+}
+
+// Cualquier cambio: se vuelve a revelar desde el original.
+async function retocar(cambio) {
+  const f = fotos[fotoActual];
+  Object.assign(f, cambio);
+  const v = ++f.version;
+  $('visorNota').textContent = 'Revelando…';
+  pintarVisor();
+  await revelarFoto(f);
+  if (f.version !== v) return;
+  $('visorNota').textContent = '';
+  pintarVisor();
+  const img = $('visorImagen');
+  if (img.decode) await img.decode().catch(() => {});
+  if (f.version === v) $('visorLienzo').hidden = true;
+  actualizarGaleria();
+}
+
+function moverDeslizador(final) {
+  const f = fotos[fotoActual], v = +$('visorDeslizador').value;
+  if (editor.pestana === 'ajustes') f.ajustes = { ...f.ajustes, [editor.ajuste]: v };
+  else if (editor.efecto !== 'fecha') f.efectos = { ...f.efectos, [editor.efecto]: v };
+  else return;
+  $('visorLookNombre').textContent = rotuloEditor(f);
+  if (final) retocar({});
+  else { f.version++; pedirPrevia(); }
+}
+
+function elegirOpcion(id) {
+  const f = fotos[fotoActual];
+  if (editor.pestana === 'ajustes') { editor.ajuste = id; pintarVisor(); return; }
+  editor.efecto = id;
+  if (id === 'fecha') retocar({ efectos: { ...f.efectos, fecha: !f.efectos.fecha } });
+  else pintarVisor();
+}
+
+async function guardarFoto() {
+  const f = fotos[fotoActual];
+  const archivo = new File([f.blob], f.nombre, { type: 'image/jpeg' });
+  if (navigator.canShare && navigator.canShare({ files: [archivo] })) {
+    try { await navigator.share({ files: [archivo] }); $('visorNota').textContent = 'En iPhone elegí "Guardar imagen" para mandarla a Fotos.'; }
+    catch (e) { if (e.name !== 'AbortError') $('visorNota').textContent = 'No se pudo compartir: ' + e.message; }
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = f.url; a.download = f.nombre;
+  document.body.append(a); a.click(); a.remove();
+  $('visorNota').textContent = 'Descargada como ' + f.nombre;
+}
+
+function borrarFoto() {
+  const [f] = fotos.splice(fotoActual, 1);
+  URL.revokeObjectURL(f.url);
+  actualizarGaleria();
+  if (!fotos.length) { $('visor').close(); return; }
+  fotoActual = Math.min(fotoActual, fotos.length - 1);
+  pintarVisor();
+}
+
+// ---------- Controles ----------
+
+function armarControles() {
+  const modos = $('modos');
+  modos.innerHTML = MODOS_UI.map(([id, nombre]) => `<button type="button" role="radio" data-modo="${id}">${nombre}</button>`).join('');
+  modos.addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    estado.modo = b.dataset.modo; imagenPendiente = true; consejoMostrado = ''; escena.sucio = true;
+    if (estado.modo === 'personas') pedirPose();
+    guardarPrefs(); pintarControles();
+  });
+
+  const estilos = $('estilos');
+  estilos.innerHTML = Object.entries(ESTILOS).map(([id, e]) => `<button type="button" class="chip" data-estilo="${id}">${e.nombre}</button>`).join('');
+  estilos.addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    estado.estilo = b.dataset.estilo; escena.pedirVista = true; escena.dibujada = null; consejoMostrado = '';
+    guardarPrefs(); pintarControles();
+  });
+
+  const poses = $('poses');
+  poses.innerHTML = `<button type="button" class="pose" data-pose=""><span class="sin">∅</span>Sin pose</button>` +
+    POSES.map((p) => `<button type="button" class="pose" data-pose="${p.id}">${svgPose(PLANTILLAS.get(p.id))}${p.nombre}</button>`).join('');
+  poses.addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    estado.poseId = b.dataset.pose || null;
+    const p = poseElegida();
+    if (p) estado.plano = p.tipo;
+    guardarPrefs(); pintarControles();
+  });
+
+  const presets = $('presets');
+  presets.innerHTML = PRESETS.map((p) => `<button type="button" class="chip" data-preset="${p.id}">${p.nombre}</button>`).join('');
+  presets.addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    estado.presetId = b.dataset.preset; escena.sucio = true; guardarPrefs(); pintarControles();
+  });
+
+  $('zooms').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    irAZoom(+b.dataset.zoom); pintarZooms();
+  });
+
+  $('botonProporcion').addEventListener('click', () => {
+    estado.proporcion = (estado.proporcion + 1) % PROPORCIONES.length;
+    guardarPrefs(); pintarControles(); ajustarCuadro();
+    if (fuente) reiniciarAnalisis();
+  });
+  $('botonPlano').addEventListener('click', () => {
+    const i = PLANOS.findIndex(([id]) => id === estado.plano);
+    estado.plano = PLANOS[(i + 1) % PLANOS.length][0];
+    guardarPrefs(); pintarControles();
+  });
+  $('botonComposicion').addEventListener('click', () => { estado.composicion = estado.composicion === 'centro' ? 'tercios' : 'centro'; guardarPrefs(); pintarControles(); });
+  $('botonPanel').addEventListener('click', () => { estado.panel = !estado.panel; guardarPrefs(); pintarControles(); });
+  $('botonAuto').addEventListener('click', () => { estado.auto = !estado.auto; guardarPrefs(); pintarControles(); });
+  $('botonDisparar').addEventListener('click', disparar);
+  $('botonEscanear').addEventListener('click', escanear);
+  $('botonGirar').addEventListener('click', async () => {
+    estado.frontal = fuente && fuente.tipo === 'video' ? !estado.frontal : false;
+    try { await iniciarCamara(); } catch (e) { $('textoConsejo').textContent = 'No pude cambiar de cámara'; consejoMostrado = ''; }
+  });
+  $('botonGaleria').addEventListener('click', () => abrirVisor(0));
+  $('visorCerrar').addEventListener('click', () => $('visor').close());
+  $('visorBorrar').addEventListener('click', borrarFoto);
+  $('visorGuardar').addEventListener('click', guardarFoto);
+  $('visorLooks').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    retocar({ presetId: b.dataset.look, efectos: efectosDe(PRESETS.find((p) => p.id === b.dataset.look)) });
+  });
+  $('visorPestanas').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { editor.pestana = b.dataset.pestana; pintarVisor(); } });
+  $('visorOpciones').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) elegirOpcion(b.dataset.opcion); });
+  $('visorDeslizador').addEventListener('input', () => moverDeslizador(false));
+  $('visorDeslizador').addEventListener('change', () => moverDeslizador(true));
+  $('visorMarcos').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) retocar({ marco: b.dataset.marco }); });
+  $('visorRestablecer').addEventListener('click', () => {
+    const f = fotos[fotoActual];
+    retocar({ ajustes: {}, efectos: efectosDe(lookDe(f)), marco: 'ninguno' });
+  });
+  $('visorTira').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { fotoActual = +b.dataset.i; $('visorLienzo').hidden = true; pintarVisor(); } });
+
+  $('abrirCamara').addEventListener('click', abrirCamara);
+  $('archivoFoto').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) abrirFoto(f).catch((err) => avisar('No pude abrir la foto: ' + err.message, true)); });
+  document.addEventListener('keydown', (e) => {
+    if ($('camara').hidden || $('visor').open) return;
+    if (e.code === 'Space' || e.key === 'Enter') { e.preventDefault(); disparar(); }
+  });
+}
+
+function pintarControles() {
+  if (!MODOS_UI.some(([id]) => id === estado.modo)) estado.modo = 'escena';
+  if (!PLANOS.some(([id]) => id === estado.plano)) estado.plano = 'cuerpo';
+  if (!ESTILOS[estado.estilo]) estado.estilo = 'recomendado';
+  if (!PROPORCIONES[estado.proporcion]) estado.proporcion = 0;
+  const esEscena = estado.modo === 'escena';
+  $('modos').querySelectorAll('button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.modo === estado.modo)));
+  $('poses').hidden = esEscena;
+  $('estilos').hidden = !esEscena;
+  $('panel').hidden = !estado.panel;
+  $('botonPanel').setAttribute('aria-expanded', String(estado.panel));
+  $('botonPanel').classList.toggle('aviso', !estado.panel && !!escena.presetSugerido && escena.presetSugerido !== estado.presetId);
+  // Insignias: lo que no es lo de siempre (estilo y filtro), como las de iOS.
+  const ins = [];
+  if (esEscena && estado.estilo !== 'recomendado') ins.push(ESTILOS[estado.estilo].nombre);
+  if (!esEscena) ins.push(PLANOS.find(([id]) => id === estado.plano)[1]);
+  if (estado.presetId !== 'natural') ins.push(presetElegido().nombre);
+  $('insignias').innerHTML = ins.map((t) => `<span class="insignia">${t}</span>`).join('');
+  $('opcionesPersonas').hidden = esEscena;
+  $('botonEscanear').hidden = !esEscena;
+  $('botonPlano').textContent = 'Plano: ' + PLANOS.find(([id]) => id === estado.plano)[1].toLowerCase();
+  const disponibles = new Set(escena.disponibles.split(','));
+  $('estilos').querySelectorAll('button').forEach((b) => {
+    b.setAttribute('aria-pressed', String(b.dataset.estilo === estado.estilo));
+    b.classList.toggle('apagado', !!escena.r && !disponibles.has(b.dataset.estilo));
+  });
+  $('poses').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String((b.dataset.pose || null) === estado.poseId)));
+  $('presets').querySelectorAll('button').forEach((b) => {
+    b.setAttribute('aria-pressed', String(b.dataset.preset === estado.presetId));
+    b.classList.toggle('sugerido', b.dataset.preset === escena.presetSugerido);
+  });
+  $('botonProporcion').textContent = PROPORCIONES[estado.proporcion][0];
+  const bc = $('botonComposicion');
+  bc.textContent = estado.composicion === 'tercios' ? 'Tercios' : 'Centro';
+  bc.setAttribute('aria-pressed', String(estado.composicion === 'tercios'));
+  $('botonAuto').setAttribute('aria-pressed', String(estado.auto));
+
+  const pose = poseElegida();
+  $('tipPose').hidden = esEscena || !pose;
+  $('tipPose').textContent = pose ? pose.tip : '';
+
+  const preset = presetElegido();
+  vivo.style.filter = cssFiltro(preset);
+  $('vineta').style.opacity = preset.vineta;
+  $('fechaPrevia').hidden = !preset.fecha;
+  $('fechaPrevia').textContent = textoFecha(new Date());
+}
+
+dibujarPortada();
+armarControles();
+pintarControles();
+requestAnimationFrame(bucle);
+
+// Acceso para pruebas automáticas y depuración desde la consola.
+window.encuadre = {
+  estado, escena, fotos, disparar, aplicarSugerencia, cargaObjetos, pedirPose, analista, fijar, escanear,
+  get analisis() { return analisis; }, get vista() { return vista; },
+  get detectores() { return { objetos: detObjetos, pose: detPose }; },
+};

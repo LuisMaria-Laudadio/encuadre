@@ -1,0 +1,115 @@
+// Tests del motor de encuadre de escenas con imágenes sintéticas.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mapaSaliencia, reforzarConObjetos, detectarHorizonte, buscarEncuadre, consejoEscena, iou } from '../js/escena.js';
+
+const W = 60, H = 80; // 3:4, como el mapa chico que arma la app
+
+// Imagen RGBA sintética: fondo, y una lista de rectángulos de color.
+function imagen({ fondo = [200, 190, 180], rects = [], horizonte = null } = {}) {
+  const px = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      let c = fondo;
+      if (horizonte) {
+        const yh = (horizonte.y + Math.tan((horizonte.angulo * Math.PI) / 180) * (x - W / 2) / H) * H;
+        c = y < yh ? [120, 170, 230] : [210, 190, 150];
+      }
+      for (const r of rects) if (x >= r.x * W && x < (r.x + r.w) * W && y >= r.y * H && y < (r.y + r.h) * H) c = r.c;
+      const i = (y * W + x) * 4;
+      px[i] = c[0]; px[i + 1] = c[1]; px[i + 2] = c[2]; px[i + 3] = 255;
+    }
+  }
+  return px;
+}
+
+const centro = (c) => [c.x + c.w / 2, c.y + c.h / 2];
+
+test('un objeto chico en una esquina: sugiere zoom y lo ubica en un tercio', () => {
+  const obj = { x: 0.68, y: 0.6, w: 0.12, h: 0.1 };
+  const sal = mapaSaliencia(imagen({ rects: [{ ...obj, c: [200, 30, 30] }] }), W, H);
+  const objetos = [{ ...obj, score: 0.9, categoria: 'cup' }];
+  reforzarConObjetos(sal, objetos);
+  const r = buscarEncuadre({ sal, objetos, zoomMax: 3 });
+  assert.ok(r.mejor.total > r.actual.total + 6, `${r.mejor.total} vs ${r.actual.total}`);
+  assert.ok(r.mejor.caja.w < 0.8, 'debería hacer zoom');
+  const c = r.mejor.caja;
+  const u = (obj.x + obj.w / 2 - c.x) / c.w, v = (obj.y + obj.h / 2 - c.y) / c.h;
+  const enPuntoFuerte = [[1 / 3, 1 / 3], [2 / 3, 1 / 3], [1 / 3, 2 / 3], [2 / 3, 2 / 3], [0.5, 0.5]].some(([a, b]) => Math.hypot(u - a, v - b) < 0.12);
+  assert.ok(enPuntoFuerte, `objeto en (${u.toFixed(2)}, ${v.toFixed(2)}) del recorte`);
+  const k = consejoEscena({ resultado: r, sugerido: r.mejor, vista: { x: 0, y: 0, w: 1, h: 1 }, horizonte: null });
+  assert.equal(k.mostrarSugerencia, true);
+  assert.match(k.texto, /zoom ×/i);
+});
+
+test('no corta a un animal por la mitad', () => {
+  const perro = { x: 0.05, y: 0.35, w: 0.4, h: 0.45 }, gato = { x: 0.55, y: 0.45, w: 0.35, h: 0.35 };
+  const sal = mapaSaliencia(imagen({ rects: [{ ...perro, c: [180, 120, 60] }, { ...gato, c: [90, 90, 90] }] }), W, H);
+  const objetos = [{ ...perro, score: 0.9, categoria: 'dog' }, { ...gato, score: 0.85, categoria: 'cat' }];
+  reforzarConObjetos(sal, objetos);
+  const r = buscarEncuadre({ sal, objetos, zoomMax: 3 });
+  assert.equal(r.mejor.partes.cortes, 1, JSON.stringify(r.mejor.partes));
+  assert.ok(r.mejor.partes.sujeto > 0.99);
+});
+
+test('un sujeto ya bien encuadrado: no propone cambios', () => {
+  const obj = { x: 0.22, y: 0.2, w: 0.26, h: 0.28 }; // punto fuerte cerca de (1/3, 1/3)
+  const sal = mapaSaliencia(imagen({ rects: [{ ...obj, c: [30, 60, 200] }] }), W, H);
+  const objetos = [{ ...obj, score: 0.9, categoria: 'vase' }];
+  reforzarConObjetos(sal, objetos);
+  const r = buscarEncuadre({ sal, objetos, zoomMax: 3 });
+  const k = consejoEscena({ resultado: r, sugerido: r.mejor, vista: { x: 0, y: 0, w: 1, h: 1 }, horizonte: null });
+  assert.equal(k.listo, true, `${k.texto} ${r.mejor.total} vs ${r.actual.total}`);
+});
+
+test('detecta el horizonte, su altura y su inclinación', () => {
+  const recto = detectarHorizonte(imagen({ horizonte: { y: 0.5, angulo: 0 } }), W, H);
+  assert.ok(recto, 'debería encontrar el horizonte');
+  assert.ok(Math.abs(recto.y - 0.5) < 0.04 && Math.abs(recto.angulo) <= 1, JSON.stringify(recto));
+  const torcido = detectarHorizonte(imagen({ horizonte: { y: 0.4, angulo: 6 } }), W, H);
+  assert.ok(torcido && Math.abs(torcido.angulo - 6) <= 1.5, JSON.stringify(torcido));
+  assert.equal(detectarHorizonte(imagen(), W, H), null, 'una imagen lisa no tiene horizonte');
+});
+
+test('horizonte al medio sin sujeto: lo lleva a un tercio', () => {
+  const px = imagen({ horizonte: { y: 0.5, angulo: 0 }, rects: [{ x: 0.45, y: 0.62, w: 0.1, h: 0.08, c: [240, 60, 40] }] });
+  const sal = mapaSaliencia(px, W, H);
+  const horizonte = detectarHorizonte(px, W, H);
+  const r = buscarEncuadre({ sal, horizonte, zoomMax: 2 });
+  const c = r.mejor.caja, vh = (0.5 - c.y) / c.h;
+  assert.ok(Math.abs(vh - 1 / 3) < 0.1 || Math.abs(vh - 2 / 3) < 0.1, `horizonte en ${vh.toFixed(2)} del recorte`);
+});
+
+test('horizonte torcido pide enderezar', () => {
+  const px = imagen({ horizonte: { y: 0.4, angulo: 6 } });
+  const sal = mapaSaliencia(px, W, H);
+  const horizonte = detectarHorizonte(px, W, H);
+  const r = buscarEncuadre({ sal, horizonte });
+  const k = consejoEscena({ resultado: r, sugerido: r.mejor, vista: { x: 0, y: 0, w: 1, h: 1 }, horizonte });
+  assert.match(k.texto, /Enderezá/);
+  assert.equal(k.listo, false);
+});
+
+test('iou', () => {
+  assert.equal(iou({ x: 0, y: 0, w: 1, h: 1 }, { x: 0, y: 0, w: 1, h: 1 }), 1);
+  assert.equal(iou({ x: 0, y: 0, w: 0.5, h: 0.5 }, { x: 0.5, y: 0.5, w: 0.5, h: 0.5 }), 0);
+});
+
+test('si el sujeto no entra en ningún recorte, pide alejarse', () => {
+  const perro = { x: -0.1, y: 0.2, w: 1.2, h: 0.6 };
+  const sal = mapaSaliencia(imagen({ rects: [{ x: 0, y: 0.2, w: 1, h: 0.6, c: [180, 120, 60] }] }), W, H);
+  const objetos = [{ ...perro, score: 0.9, categoria: 'dog' }];
+  const r = buscarEncuadre({ sal, objetos });
+  const k = consejoEscena({ resultado: r, sugerido: r.mejor, vista: { x: 0, y: 0, w: 1, h: 1 }, horizonte: null });
+  assert.match(k.texto, /Alejate/);
+  assert.equal(k.listo, false);
+});
+
+test('con acelerómetro, manda el sensor y no el horizonte', () => {
+  const px = imagen({ horizonte: { y: 0.4, angulo: 6 } });
+  const sal = mapaSaliencia(px, W, H);
+  const horizonte = detectarHorizonte(px, W, H);
+  const r = buscarEncuadre({ sal, horizonte });
+  const k = consejoEscena({ resultado: r, sugerido: r.mejor, vista: { x: 0, y: 0, w: 1, h: 1 }, horizonte, nivel: 0.5 });
+  assert.doesNotMatch(k.texto, /Enderezá/);
+});
