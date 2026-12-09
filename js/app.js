@@ -53,7 +53,7 @@ let crudos = null, sinPersona = 0, analisis = null, ultimaPose = 0;
 // Modo escena: `r` es el último resultado del análisis (ver analisis.js).
 const escena = {
   r: null, objetos: [], ultimoObjetos: -1e9, cadaObjetos: 600, ultimoAnalisis: -1e9, pedirVista: false,
-  dibujada: null, sucio: true, presetVisto: null, presetVeces: 0, presetSugerido: null, disponibles: '',
+  dibujada: null, sucio: true, presetVisto: null, presetVeces: 0, presetSugerido: null, disponibles: '', escaneos: 0,
 };
 
 let consejoMostrado = '', consejoCandidato = '', candidatoDesde = 0;
@@ -246,6 +246,7 @@ function reiniciarAnalisis() {
   crudos = null; ultimoTiempoVideo = -1; imagenPendiente = true;
   Object.assign(escena, { r: null, objetos: [], ultimoObjetos: -1e9, ultimoAnalisis: -1e9, pedirVista: false, dibujada: null, sucio: true, presetVisto: null, presetVeces: 0 });
   analista.reiniciar();
+  escena.escaneos++; // una búsqueda en curso ya no vale
   if (fijar.fase !== 'libre') { cambiarFase('libre'); fijar.caja = fijar.objetivo = fijar.arrastre = null; }
   pintarZooms();
 }
@@ -377,52 +378,23 @@ function detectarObjetos(ahora) {
   }).catch((e) => console.error(e)).finally(() => { detectandoObjetos = false; });
 }
 
-function cicloEscena(ahora, cuadroNuevo) {
+// La IA no corre sola: solo cuando se toca ✦ (ver escanear). Acá solo el
+// cuadro fijado (seguimiento y zoom).
+function cicloEscena(ahora) {
   cicloFijar(ahora);
-  // Con el cuadro propuesto o fijado no hace falta seguir analizando.
-  if (fijar.fase !== 'libre' && fijar.fase !== 'escaneando') return;
-  if (analista.ocupado || vistaMeta) return;
-  const esVideo = fuente.tipo === 'video';
-  // Con una foto, primero los objetos y después el análisis (una sola vez).
-  if (!esVideo && imagenPendiente && detObjetos && escena.ultimoObjetos < 0) {
-    if (!detectandoObjetos) detectarObjetos(ahora);
-    return;
-  }
-  if (!esVideo && detectandoObjetos) return;
-  const nuevo = esVideo ? cuadroNuevo && ahora - escena.ultimoAnalisis > CADA_ANALISIS : imagenPendiente;
-  const base = { vista: { ...vista }, zoomMax: zoomMax(), estilo: estado.estilo, nivel: estado.nivel };
-  if (nuevo) {
-    ultimoTiempoVideo = fuente.el.currentTime; imagenPendiente = false;
-    if (detObjetos && !detectandoObjetos && esVideo && ahora - escena.ultimoObjetos > escena.cadaObjetos) detectarObjetos(ahora);
-    const c = campo();
-    const MW = MAPA_ANCHO, MH = Math.round(MAPA_ANCHO / proporcion());
-    if (lm.width !== MW || lm.height !== MH) { lm.width = MW; lm.height = MH; }
-    cm.drawImage(fuente.el, c.x, c.y, c.w, c.h, 0, 0, MW, MH);
-    const px = cm.getImageData(0, 0, MW, MH).data;
-    escena.ultimoAnalisis = ahora; escena.pedirVista = false;
-    recibir(analista.pedir({ ...base, rgba: px, w: MW, h: MH, objetos: escena.objetos, suavizar: esVideo }, [px.buffer]));
-  } else if (escena.pedirVista && escena.r) {
-    escena.pedirVista = false;
-    recibir(analista.pedir(base));
-  }
 }
 
 async function recibir(promesa) {
   let r;
   try { r = await promesa; } catch (e) { console.error(e); return; }
-  if (!r) { imagenPendiente = fuente && fuente.tipo === 'imagen'; return; }
+  if (!r) return null;
   escena.r = r; escena.sucio = true; escena.recibidoEn = performance.now();
-  // Si mientras tanto cambió la vista o el estilo, se recalcula el consejo.
-  if (r.estilo !== estado.estilo || Math.abs(r.vista.w - vista.w) > 0.003 || Math.abs(r.vista.x - vista.x) > 0.003 || Math.abs(r.vista.y - vista.y) > 0.003) escena.pedirVista = true;
-  // Preset sugerido: tiene que repetirse unos cuadros para no saltar.
+  // Filtro sugerido para esta escena: se anuncia unos segundos.
   const id = r.preset ? r.preset.id : null;
-  escena.presetVeces = id === escena.presetVisto ? escena.presetVeces + 1 : 1;
-  escena.presetVisto = id;
-  if ((escena.presetVeces >= 3 || fuente.tipo === 'imagen') && id !== escena.presetSugerido) {
-    escena.presetSugerido = id; escena.tipHasta = performance.now() + 4000; pintarControles();
-  }
+  if (id !== escena.presetSugerido) { escena.presetSugerido = id; escena.tipHasta = performance.now() + 4000; pintarControles(); }
   const disp = r.disponibles.join(',');
   if (disp !== escena.disponibles) { escena.disponibles = disp; pintarControles(); }
+  return r;
 }
 
 // Del campo a la vista en pantalla (con espejo para la cámara frontal).
@@ -458,16 +430,43 @@ function cambiarFase(fase) {
   const b = $('botonEscanear');
   const activo = fase !== 'libre';
   b.classList.toggle('activo', activo);
-  b.setAttribute('aria-label', activo ? 'Cancelar' : 'Buscar la mejor foto');
-  b.textContent = activo ? '✕' : '✦';
+  b.setAttribute('aria-label', activo ? 'Soltar el cuadro' : 'Buscar la mejor foto');
+  b.textContent = activo ? '✕' : '✦ Mejor foto';
 }
 
-function escanear() {
+// Tocar ✦: recién acá trabaja la IA, una sola vez. Detecta objetos, analiza
+// el cuadro actual, y fija la mejor foto (con su zoom) o guía hacia ella.
+// Tocar de nuevo (✕) suelta el cuadro y vuelve a la cámara normal.
+const espera = (ms) => new Promise((r) => setTimeout(r, ms));
+async function escanear() {
   if (estado.modo !== 'escena' || !fuente) return;
   if (fijar.fase !== 'libre') { soltarFijado(); return; }
   cambiarFase('escaneando');
-  fijar.pedidoDesde = performance.now();
-  escena.ultimoAnalisis = -1e9; // análisis nuevo ya mismo
+  const id = ++escena.escaneos, t0 = performance.now();
+  const vigente = () => escena.escaneos === id && fijar.fase === 'escaneando';
+  try {
+    analista.reiniciar(); // cada búsqueda empieza de cero
+    escena.objetos = [];
+    if (detObjetos) await detectarObjetos(t0);
+    if (!vigente()) return;
+    const c = campo();
+    const MW = MAPA_ANCHO, MH = Math.round(MAPA_ANCHO / proporcion());
+    if (lm.width !== MW || lm.height !== MH) { lm.width = MW; lm.height = MH; }
+    cm.drawImage(fuente.el, c.x, c.y, c.w, c.h, 0, 0, MW, MH);
+    const px = cm.getImageData(0, 0, MW, MH).data;
+    const r = await recibir(analista.pedir({ vista: { ...vista }, zoomMax: zoomMax(), estilo: estado.estilo, nivel: estado.nivel, rgba: px, w: MW, h: MH, objetos: escena.objetos, suavizar: false, afuera: 0 }, [px.buffer]));
+    if (!vigente()) return;
+    if (!r) throw new Error('sin resultado');
+    // La barrida se ve un momento aunque el análisis sea rapidísimo.
+    const falta = 800 - (performance.now() - t0);
+    if (falta > 0) await espera(falta);
+    if (!vigente()) return;
+    proponerCuadro(r);
+    fijarCuadro();
+  } catch (e) {
+    console.error(e);
+    if (vigente()) { cambiarFase('libre'); vistaMeta = { x: 0, y: 0, w: 1, h: 1 }; }
+  }
 }
 
 function soltarFijado() {
@@ -494,7 +493,7 @@ async function fijarCuadro() {
   // Con el tamaño elegido, el analizador busca la mejor posición cerca.
   let caja = pedida;
   try {
-    const r = await analista.pedir({ refinar: pedida, estilo: estado.estilo });
+    const r = await analista.pedir({ refinar: pedida, estilo: estado.estilo, afuera: 0 });
     if (r && r.refinada) { caja = r.refinada.caja; fijar.total = r.refinada.total; fijar.descripcion = r.descripcion || fijar.descripcion; }
   } catch (e) { console.error(e); }
   if (fijar.fase !== 'fijando') return;
@@ -562,10 +561,6 @@ function puntoToque(e) {
 }
 lc.addEventListener('pointerdown', (e) => {
   if (estado.modo !== 'escena') return;
-  if (fijar.fase === 'libre') {
-    // Tocar el visor en libre también escanea (como ✦).
-    escanear(); return;
-  }
   if (fijar.fase !== 'ajustando' || !fijar.caja) return;
   const p = puntoToque(e), d = aVista(fijar.caja);
   const esquina = posEsquina(d);
@@ -607,11 +602,7 @@ lc.addEventListener('pointercancel', terminarArrastre);
 
 function cicloFijar(ahora) {
   if (fijar.fase === 'escaneando') {
-    // Se espera un análisis pedido después de tocar ✦, y que la barrida se vea un instante.
-    const r = escena.r;
-    const listo = r && (fuente.tipo === 'imagen' || escena.recibidoEn > fijar.pedidoDesde);
-    if (listo && ahora - fijar.desde > 650) proponerCuadro(r);
-    escena.sucio = true;
+    escena.sucio = true; // la barrida
   } else if (fijar.fase === 'ajustando') {
     if (!fijar.arrastre && ahora - fijar.ultimaInteraccion > 6000) fijarCuadro();
     escena.sucio = true;
@@ -690,22 +681,22 @@ function dibujarBarrida(ctx, W, H, t) {
 }
 
 function pintarEscena(ahora) {
-  const r = escena.r, k = r ? r.consejo : null;
   const fase = fijar.fase;
+  // Sin tocar ✦ no hay análisis: la cámara queda limpia.
+  const r = fase === 'libre' ? null : escena.r, k = r ? r.consejo : null;
   let texto, listo = false, inmediato = false, puntaje = k && k.puntaje ? k.puntaje : '–';
   if (fase !== 'libre' && fase !== 'escaneando' && fijar.total) puntaje = fijar.total;
   if (fase === 'escaneando') texto = ahora - fijar.desde < 350 ? 'Quedate quieto…' : 'Buscando tu foto…';
   else if (fase === 'ajustando') texto = 'Ajustá el tamaño con la esquina · se fija al soltar';
   else if (fase === 'fijando') texto = 'Encuadrando…';
   else if (fase === 'fijado') { const f = consejoFijado(); texto = f.texto; listo = f.listo; inmediato = !f.apuntando; }
-  else if (!k) texto = detObjetos ? 'Apuntá la cámara y tocá ✦' : 'Cargando…';
+  else if (fase === 'libre') texto = detObjetos ? 'Apuntá y tocá ✦ Mejor foto' : 'Cargando la IA…';
   else {
     texto = k.mostrarSugerencia ? `${k.texto} · o tocá ✦` : k.texto;
     listo = k.listo;
   }
   mostrarConsejo(texto, ahora, inmediato);
   const progreso = progresoAuto(listo && !vistaMeta, ahora);
-  $('botonEscanear').classList.toggle('hay', fase === 'libre' && !!(k && k.mostrarSugerencia));
 
   if (progreso > 0) escena.sucio = true;
   // El filtro sugerido se anuncia unos segundos; después queda el punto en su botón.
@@ -752,6 +743,7 @@ function pintarEscena(ahora) {
 
   pintarPildora(fase === 'fijado' && fijar.objetivo ? consejoFijado() : null);
   $('puntaje').textContent = puntaje;
+  $('puntaje').hidden = fase === 'libre' || puntaje === '–';
   $('consejo').classList.toggle('listo', listo);
   $('botonDisparar').classList.toggle('listo', listo);
   const tip = $('tipPose');
@@ -1245,6 +1237,7 @@ function pintarControles() {
 
   const pose = poseElegida();
   $('tipPose').hidden = esEscena || !pose;
+  $('tipPose').style.bottom = esEscena ? '106px' : '';
   $('tipPose').textContent = pose ? pose.tip : '';
 
   const preset = presetElegido();

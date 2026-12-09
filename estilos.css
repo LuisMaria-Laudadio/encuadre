@@ -76,11 +76,12 @@ button:focus-visible, label:focus-within { outline: 2px solid var(--guia); outli
 .zooms { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); display: flex; gap: 6px; padding: 4px; border-radius: 999px; background: rgba(0,0,0,.28); }
 .zooms button { width: 32px; height: 32px; border: 0; border-radius: 50%; background: rgba(0,0,0,.45); font-size: 11px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; padding: 0; transition: transform .15s; }
 .zooms button[aria-pressed="true"] { color: var(--guia); transform: scale(1.18); }
-.escanear { position: absolute; right: 12px; bottom: 12px; width: 40px; height: 40px; border-radius: 50%; border: 0; display: grid; place-items: center;
-  background: rgba(0,0,0,.45); color: var(--guia); font-size: 19px; line-height: 1; }
-.escanear.hay { box-shadow: 0 0 0 1.5px var(--guia); animation: latido 1.6s ease-in-out infinite; }
-.escanear.activo { color: var(--ink); font-size: 16px; }
-@keyframes latido { 50% { box-shadow: 0 0 0 5px rgba(255,214,10,.22); } }
+.escanear { position: absolute; left: 50%; bottom: 58px; transform: translateX(-50%); height: 40px; padding: 0 18px; border-radius: 999px; border: 0;
+  display: grid; place-items: center; background: var(--guia); color: #000; font-size: 15px; font-weight: 600; line-height: 1; white-space: nowrap;
+  box-shadow: 0 2px 10px rgba(0,0,0,.35); transition: transform .12s; }
+.escanear:active { transform: translateX(-50%) scale(.96); }
+/* Con el cuadro fijado se achica a un ✕ en la esquina para soltarlo. */
+.escanear.activo { left: auto; right: 12px; bottom: 12px; transform: none; width: 40px; padding: 0; border-radius: 50%; background: rgba(0,0,0,.45); color: var(--ink); font-size: 16px; box-shadow: none; }
 
 /* Línea de estado debajo del visor. */
 .estado { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 34px; padding: 6px 16px 0; font-size: 13px; font-weight: 500; color: var(--guia); text-align: center; }
@@ -159,5 +160,5 @@ button:focus-visible, label:focus-within { outline: 2px solid var(--guia); outli
 .visor-acciones { display: flex; justify-content: space-between; align-items: center; padding: 0 20px; }
 .visor-nota { margin: 0; text-align: center; font-size: 13px; color: var(--ink2); min-height: 1.2em; }
 
-@media (prefers-reduced-motion: reduce) { .flash.on, .galeria.salto, .escanear.hay { animation: none; } .chevron { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .flash.on, .galeria.salto { animation: none; } .escanear { transition: none; } .chevron { transition: none; } }
 @media (min-width: 700px) { .barra, .controles, .estado { max-width: 560px; width: 100%; margin: 0 auto; } }

@@ -422,7 +422,8 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
 // Busca el mejor recorte de un estilo: primero una grilla gruesa de todos los
 // zooms y posiciones (también algo fuera del campo, para saber hacia dónde mover
 // la cámara) y después afina alrededor de los mejores.
-export function buscar(datos, estilo, { zoomMax = 2 } = {}) {
+// `afuera`: cuánto puede salirse del campo (fracción del lado); 0 = solo adentro.
+export function buscar(datos, estilo, { zoomMax = 2, afuera = 0.25 } = {}) {
   const zooms = ZOOMS.filter((z) => z >= (estilo.zoomMin || 1) - 1e-6 && z <= zoomMax + 1e-6);
   if (!zooms.length) return null;
   const mejores = [];
@@ -436,10 +437,12 @@ export function buscar(datos, estilo, { zoomMax = 2 } = {}) {
   };
   const PASO = 0.06;
   for (const z of zooms) {
-    const s = 1 / z, margen = 0.25 * s, desde = -margen, rango = 1 - s + 2 * margen;
+    const s = 1 / z, margen = afuera * s, desde = -margen, rango = 1 - s + 2 * margen;
     const ny = Math.max(1, Math.ceil(rango / PASO));
     const xs = [];
-    if (estilo.centrado) for (let eje = 0.3; eje <= 0.7001; eje += 0.025) xs.push(eje - s / 2);
+    if (estilo.centrado) {
+      for (let eje = 0.3; eje <= 0.7001; eje += 0.025) if (eje - s / 2 >= desde - 1e-9 && eje + s / 2 <= 1 + margen + 1e-9) xs.push(eje - s / 2);
+    }
     else for (let i = 0; i <= ny; i++) xs.push(desde + (rango * i) / ny);
     for (let iy = 0; iy <= ny; iy++) {
       const y = desde + (rango * iy) / ny;
@@ -447,7 +450,7 @@ export function buscar(datos, estilo, { zoomMax = 2 } = {}) {
     }
   }
   for (const m of mejores.slice()) {
-    const { x, y, w, h } = m.caja, margen = 0.25 * w;
+    const { x, y, w, h } = m.caja, margen = afuera * w;
     for (let dy = -0.045; dy <= 0.0451; dy += 0.015) {
       for (let dx = estilo.centrado ? -0.015 : -0.045; dx <= (estilo.centrado ? 0.0151 : 0.0451); dx += 0.015) {
         const nx = Math.min(1 - w + margen, Math.max(-margen, x + dx)), ny2 = Math.min(1 - h + margen, Math.max(-margen, y + dy));
@@ -472,13 +475,13 @@ function disponible(id, m, { horizonte, zoomMax }) {
 }
 
 // Mejor recorte de cada estilo más el puntaje de la vista actual.
-export function buscarEstilos({ sal, objetos = [], horizonte = null, vista = { ...CAMPO }, zoomMax = 2, estilos = Object.keys(ESTILOS) }) {
+export function buscarEstilos({ sal, objetos = [], horizonte = null, vista = { ...CAMPO }, zoomMax = 2, afuera = 0.25, estilos = Object.keys(ESTILOS) }) {
   const datos = prepararDatos({ sal, objetos, horizonte });
   const porEstilo = {};
   for (const id of estilos) {
     const e = ESTILOS[id];
     if (e.requiere === 'horizonte' && !horizonte) continue;
-    porEstilo[id] = buscar(datos, e, { zoomMax });
+    porEstilo[id] = buscar(datos, e, { zoomMax, afuera });
   }
   const actual = { caja: vista, ...puntuar(vista, datos, ESTILOS.recomendado) };
   const disponibles = estilos.filter((id) => disponible(id, porEstilo[id], { horizonte, zoomMax }));
@@ -543,8 +546,8 @@ export function consejoEscena({ resultado, sugerido, vista, horizonte, nivel = n
 
 // Con el tamaño elegido por el usuario (caja.w), busca la mejor posición cerca
 // de donde está el cuadro: "ajustá el tamaño y yo lo acomodo".
-export function refinarCaja(datos, estilo, caja, { radio = 0.12, paso = 0.01 } = {}) {
-  const s = caja.w, margen = 0.25 * s;
+export function refinarCaja(datos, estilo, caja, { radio = 0.12, paso = 0.01, afuera = 0.25 } = {}) {
+  const s = caja.w, margen = afuera * s;
   let m = { caja, ...puntuar(caja, datos, estilo) };
   for (let dy = -radio; dy <= radio + 1e-9; dy += paso) {
     for (let dx = -radio; dx <= radio + 1e-9; dx += paso) {

@@ -38,19 +38,19 @@ export function crearAnalizador() {
   }
 
   // rgba ausente = solo cambió la vista o el estilo: se reusa el último análisis.
-  function analizar({ rgba = null, w, h, objetos = [], vista = { x: 0, y: 0, w: 1, h: 1 }, zoomMax = 2, estilo = 'recomendado', nivel = null, suavizar = true, refinar = null }) {
+  function analizar({ rgba = null, w, h, objetos = [], vista = { x: 0, y: 0, w: 1, h: 1 }, zoomMax = 2, estilo = 'recomendado', nivel = null, suavizar = true, refinar = null, afuera = 0.25 }) {
     const t0 = Date.now();
     // Solo reacomodar un cuadro de tamaño fijo (lo eligió el usuario).
     if (refinar) {
       if (!ultimo) return { refinada: null };
-      const m = refinarCaja(ultimo.res.datos, ESTILOS[estilo] || ESTILOS.recomendado, refinar);
+      const m = refinarCaja(ultimo.res.datos, ESTILOS[estilo] || ESTILOS.recomendado, refinar, { afuera });
       const descripcion = describir(ultimo.rgba, ultimo.w, ultimo.h, { sujeto: sujetoDe(m), horizonte, estilo, cuadro: m.caja });
       return { refinada: { caja: m.caja, total: m.total, fuera: m.fuera || 0 }, descripcion };
     }
     if (rgba) {
       const sal = reforzarConObjetos(mapaSaliencia(rgba, w, h), objetos);
       seguirHorizonte(detectarHorizonte(rgba, w, h), suavizar);
-      ultimo = { sal, res: buscarEstilos({ sal, objetos, horizonte, vista, zoomMax }), rgba: new Uint8ClampedArray(rgba), w, h };
+      ultimo = { sal, res: buscarEstilos({ sal, objetos, horizonte, vista, zoomMax, afuera }), rgba: new Uint8ClampedArray(rgba), w, h };
     } else if (!ultimo) return null;
     const { sal, res } = ultimo;
     if (!rgba) res.actual = { caja: vista, ...puntuar(vista, res.datos, ESTILOS.recomendado) };

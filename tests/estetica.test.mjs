@@ -100,3 +100,15 @@ test('analizador: ignora un "avión" que ocupa media foto y recalcula solo con l
   const r3 = a.analizar({ w: W, h: H, zoomMax: 3, estilo: 'cielo' });
   assert.equal(r3.estilo, 'cielo');
 });
+
+test('con afuera = 0 (botón Mejor foto) todos los cuadros quedan dentro de lo que ve la cámara', () => {
+  // Sujeto pegado al borde: sin la restricción, el mejor cuadro se saldría.
+  const px = imagen({ horizonte: 0.5, rects: [{ x: 0.9, y: 0.55, w: 0.1, h: 0.12, c: [240, 120, 40] }] });
+  const sal = mapaSaliencia(px, W, H);
+  const r = buscarEstilos({ sal, horizonte: detectarHorizonte(px, W, H), zoomMax: 3, afuera: 0 });
+  for (const [id, m] of Object.entries(r.estilos)) {
+    if (!m) continue;
+    const c = m.caja;
+    assert.ok(c.x >= -1e-9 && c.y >= -1e-9 && c.x + c.w <= 1 + 1e-9 && c.y + c.h <= 1 + 1e-9, `${id}: ${JSON.stringify(c)}`);
+  }
+});
