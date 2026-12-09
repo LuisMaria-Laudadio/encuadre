@@ -5,8 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#000000">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Encuadre">
+<meta name="description" content="Cámara que te dice la mejor foto que podés sacar desde donde estás.">
 <title>Encuadre</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="32x32" href="iconos/favicon-32.png">
+<link rel="apple-touch-icon" href="iconos/apple-touch-icon.png">
 <link rel="stylesheet" href="estilos.css">
 </head>
 <body>
@@ -15,12 +21,16 @@
   <div class="inicio-cuerpo">
     <figure class="inicio-figura" id="inicioFigura" aria-hidden="true"></figure>
     <h1 class="marca">Encuadre</h1>
-    <p class="bajada">Apuntá a un paisaje, una calle o un detalle: te muestra la mejor foto que podés sacar desde ahí, con cuánto zoom, hacia dónde moverte y qué filtro le queda.</p>
+    <p class="bajada">Apuntá a un paisaje, una calle o un detalle y tocá <b>✦ Mejor foto</b>: la IA elige la mejor foto que podés sacar desde ahí, te pone el zoom y te sugiere el filtro.</p>
     <button id="abrirCamara" class="boton-principal" type="button">Abrir la cámara</button>
     <label class="boton-secundario" for="archivoFoto">Probar con una foto
       <input id="archivoFoto" type="file" accept="image/*" hidden>
     </label>
     <p id="estadoCarga" class="estado-carga" role="status">Preparando…</p>
+    <button id="botonInstalar" class="instalar" type="button" hidden>Instalar la app</button>
+    <p id="ayudaInstalar" class="ayuda-instalar" hidden>Para tenerla como app: tocá Compartir
+      <svg viewBox="0 0 24 24" width="17" height="17" aria-label="(el cuadrado con la flecha)" role="img"><path d="M12 3v12M7.5 7.5 12 3l4.5 4.5M5 11v9h14v-9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      y después <b>Agregar a inicio</b>.</p>
   </div>
 </section>
 

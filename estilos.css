@@ -25,10 +25,11 @@ button:focus-visible, label:focus-within { outline: 2px solid var(--guia); outli
 /* ---------- Inicio ---------- */
 .inicio { position: fixed; inset: 0; display: grid; place-items: center; padding: calc(24px + var(--sa-t)) 24px calc(24px + var(--sa-b)); overflow-y: auto; }
 .inicio-cuerpo { width: min(400px, 100%); display: grid; gap: 12px; text-align: center; }
-.inicio-figura { margin: 0 auto 14px; width: min(230px, 58vw); aspect-ratio: 3 / 4; border-radius: 4px; overflow: hidden; position: relative; background: var(--gris1); }
+.inicio-figura { margin: 0 auto 14px; width: min(230px, 58vw, 24vh); aspect-ratio: 3 / 4; border-radius: 4px; overflow: hidden; position: relative; background: var(--gris1); }
 .inicio-figura svg { position: absolute; inset: 0; width: 100%; height: 100%; }
 .marca { margin: 0; font: 700 34px/1.1 var(--fuente); letter-spacing: -0.02em; }
 .bajada { margin: 0 auto 10px; max-width: 32ch; color: var(--ink2); text-wrap: balance; }
+.bajada b { color: var(--guia); font-weight: 600; white-space: nowrap; }
 .boton-principal { min-height: 50px; border: 0; border-radius: 14px; background: var(--ink); color: #000; font-weight: 600; font-size: 17px; }
 .boton-secundario { display: grid; place-items: center; min-height: 50px; border-radius: 14px; background: var(--gris1); color: var(--ink); font-weight: 600; font-size: 17px; }
 .estado-carga { margin: 4px 0 0; font-size: 13px; color: var(--ink2); min-height: 1.4em; }
@@ -162,3 +163,9 @@ button:focus-visible, label:focus-within { outline: 2px solid var(--guia); outli
 
 @media (prefers-reduced-motion: reduce) { .flash.on, .galeria.salto { animation: none; } .escanear { transition: none; } .chevron { transition: none; } }
 @media (min-width: 700px) { .barra, .controles, .estado { max-width: 560px; width: 100%; margin: 0 auto; } }
+
+/* Instalar como app (PWA). */
+.instalar { margin-top: 14px; border: 0; background: none; color: var(--guia); font-size: 15px; font-weight: 600; padding: 8px 12px; }
+.ayuda-instalar { margin: 14px auto 0; max-width: 300px; font-size: 13px; line-height: 1.4; color: var(--ink2); text-align: center; }
+.ayuda-instalar svg { vertical-align: -3px; color: var(--ink); }
+.ayuda-instalar b { color: var(--ink); font-weight: 600; }

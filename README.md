@@ -28,6 +28,13 @@ App web (corre en el navegador del celular), pensada sobre todo para **paisajes 
 
 Todo corre en el teléfono: ninguna imagen sale del dispositivo.
 
+## App instalable (PWA)
+
+- **Instalar:** en iPhone, Safari → Compartir → *Agregar a inicio*; en Android, Chrome ofrece *Instalar la app* (aparece también un botón en la pantalla de inicio). Abre a pantalla completa, con su ícono, como una app.
+- **Sin internet:** `sw.js` guarda la app y los modelos de IA (de `vendor/` o, si no está, de los CDN la primera vez que se usan). Sin conexión abre, carga la IA y busca la mejor foto igual.
+- **Se actualiza sola:** la app se pide primero a la red (con 3 s de límite), así cada vez que la abrís con internet tenés la última versión publicada. Los modelos, que pesan, se bajan una sola vez. Si cambiás `sw.js`, subí su `VERSION`.
+- Archivos: `manifest.webmanifest`, `sw.js`, `iconos/`. Si agregás un archivo en `js/`, sumalo a `ARCHIVOS_APP` en `sw.js` (hay un test que lo controla).
+
 ## Fluidez
 
 - La vista previa es el `<video>` de la cámara tal cual; el zoom y el paneo son una transformación CSS (los hace la GPU). Antes se redibujaba cada cuadro en un canvas.
@@ -61,7 +68,7 @@ La carpeta `vendor/` trae MediaPipe y los modelos (28 MB) para no depender de CD
 npm test
 ```
 
-Prueban la lógica pura con escenas sintéticas: zoom y tercios para un objeto chico, no cortar animales, no tocar lo que ya está bien, detección del horizonte y su inclinación, cada estilo (cielo, tierra, minimalista, simétrico, detalle), el filtro sugerido, el analizador del Worker, el seguimiento de movimiento, la descripción del sujeto y el consejo de cerrar más, los ajustes y efectos del editor (calidez, brillo, saturación, grano), cada consejo del coach de personas, poses y presets.
+Prueban la lógica pura con escenas sintéticas: zoom y tercios para un objeto chico, no cortar animales, no tocar lo que ya está bien, detección del horizonte y su inclinación, cada estilo (cielo, tierra, minimalista, simétrico, detalle), el filtro sugerido, el analizador del Worker, el seguimiento de movimiento, la descripción del sujeto y el consejo de cerrar más, los ajustes y efectos del editor (calidez, brillo, saturación, grano), cada consejo del coach de personas, poses y presets, y que el modo offline guarde todos los archivos de la app.
 
 ## Límites conocidos del prototipo
 

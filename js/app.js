@@ -1247,6 +1247,30 @@ function pintarControles() {
   $('fechaPrevia').textContent = textoFecha(new Date());
 }
 
+// ---------- App instalable (PWA) ----------
+
+const enApp = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const esIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+let pedidoInstalar = null;
+function pintarInstalar() {
+  // En Android/Chrome el navegador ofrece instalar; en iPhone hay que hacerlo desde Compartir.
+  $('botonInstalar').hidden = enApp || !pedidoInstalar;
+  $('ayudaInstalar').hidden = enApp || !esIOS || !!pedidoInstalar;
+}
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); pedidoInstalar = e; pintarInstalar(); });
+window.addEventListener('appinstalled', () => { pedidoInstalar = null; pintarInstalar(); });
+$('botonInstalar').addEventListener('click', async () => {
+  if (!pedidoInstalar) return;
+  pedidoInstalar.prompt();
+  try { await pedidoInstalar.userChoice; } catch { /* nada */ }
+  pedidoInstalar = null; pintarInstalar();
+});
+pintarInstalar();
+// Funciona sin internet y se actualiza sola (ver sw.js).
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  navigator.serviceWorker.register('sw.js').catch((e) => console.warn('Sin modo offline:', e));
+}
+
 dibujarPortada();
 armarControles();
 pintarControles();
