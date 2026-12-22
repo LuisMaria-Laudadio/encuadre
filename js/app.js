@@ -177,8 +177,20 @@ function avisar(texto, error = false) {
   e.classList.toggle('error', error);
 }
 
+// En la primera visita, la IA se carga recién cuando el service worker controla
+// la página (hasta 4 s): así los modelos pasan por él, se guardan para usarlos
+// sin internet y no se bajan dos veces.
+function esperarServiceWorker() {
+  const sw = navigator.serviceWorker;
+  if (!sw || location.protocol === 'file:' || sw.controller) return Promise.resolve();
+  return new Promise((ok) => {
+    sw.addEventListener('controllerchange', ok, { once: true });
+    setTimeout(ok, 4000);
+  });
+}
+
 avisar('Cargando el motor de visión…');
-const cargaObjetos = cargarDetectorObjetos()
+const cargaObjetos = esperarServiceWorker().then(() => cargarDetectorObjetos())
   .then((d) => { detObjetos = d; avisar('Listo.'); })
   .catch((e) => { console.error(e); avisar('No pude cargar el detector de objetos: igual analizo la imagen.', true); });
 // El de pose solo se carga si se usa el modo Personas.
@@ -1269,6 +1281,11 @@ pintarInstalar();
 // Funciona sin internet y se actualiza sola (ver sw.js).
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js').catch((e) => console.warn('Sin modo offline:', e));
+  // Con la IA ya cargada, los modelos están en el caché HTTP: que el service
+  // worker los guarde ahora para usarlos sin internet (sin bajarlos dos veces).
+  cargaObjetos.catch(() => {}).then(() => navigator.serviceWorker.ready)
+    .then((r) => r.active?.postMessage('guardarModelos'))
+    .catch(() => {});
 }
 
 dibujarPortada();

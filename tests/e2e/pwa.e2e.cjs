@@ -56,6 +56,16 @@ test('el service worker controla la página y sin internet abre la app, carga la
   await page.goto(srv.url);
   await page.waitForFunction(() => navigator.serviceWorker.controller, null, { timeout: 30000 });
   await esperarIA(page);
+  // Los modelos se guardan apenas después de cargar la IA (el service worker
+  // los toma del caché HTTP): se espera a que estén.
+  for (let i = 0; i < 80; i++) {
+    const listos = await page.evaluate(async () => {
+      const k = (await (await caches.open('encuadre-modelos-v1')).keys()).map((q) => q.url);
+      return k.some((u) => u.endsWith('efficientdet_lite0.tflite')) && k.some((u) => u.endsWith('vision_wasm_internal.wasm'));
+    });
+    if (listos) break;
+    await page.waitForTimeout(250);
+  }
   const cache = await page.evaluate(async () => {
     const r = {};
     for (const k of await caches.keys()) r[k] = (await (await caches.open(k)).keys()).map((q) => new URL(q.url).pathname);
