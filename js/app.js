@@ -463,14 +463,15 @@ async function escanear() {
   try {
     analista.reiniciar(); // cada búsqueda empieza de cero
     escena.objetos = [];
-    if (detObjetos) await detectarObjetos(t0);
+    // Con plazo: si el detector se cuelga, se sigue solo con la imagen.
+    if (detObjetos) await Promise.race([detectarObjetos(t0), espera(3000)]);
     if (!vigente()) return;
     const c = campo();
     const MW = MAPA_ANCHO, MH = Math.round(MAPA_ANCHO / proporcion());
     if (lm.width !== MW || lm.height !== MH) { lm.width = MW; lm.height = MH; }
     cm.drawImage(fuente.el, c.x, c.y, c.w, c.h, 0, 0, MW, MH);
     const px = cm.getImageData(0, 0, MW, MH).data;
-    const r = await recibir(analista.pedir({ vista: { ...vista }, zoomMax: zoomMax(), estilo: estado.estilo, nivel: estado.nivel, rgba: px, w: MW, h: MH, objetos: escena.objetos, suavizar: false, afuera: 0 }, [px.buffer]));
+    const r = await recibir(analista.pedir({ vista: { ...vista }, zoomMax: zoomMax(), estilo: estado.estilo, nivel: estado.nivel, rgba: px, w: MW, h: MH, objetos: escena.objetos, suavizar: false, afuera: 0, anchoCampo: c.w }, [px.buffer]));
     if (!vigente()) return;
     if (!r) throw new Error('sin resultado');
     // La barrida se ve un momento aunque el análisis sea rapidísimo.
@@ -498,6 +499,8 @@ function proponerCuadro(r) {
   fijar.caja = { ...c };
   fijar.total = r.sugerido && r.consejo.mostrarSugerencia ? r.sugerido.total : r.consejo.puntaje;
   fijar.descripcion = r.descripcion || null;
+  // Lo que el motor avisa (torcido, no entra, poca luz, sin sujeto, estilo que no aplica) manda sobre el "Listo".
+  fijar.aviso = r.consejo.aviso ? { tipo: r.consejo.aviso, texto: r.consejo.texto } : null;
   fijar.ultimaInteraccion = performance.now();
   cambiarFase('ajustando');
 }
@@ -637,6 +640,9 @@ function consejoFijado() {
     return { texto: `Mové el celular ${hacia || 'un poco'}`, listo: false, apuntando: true };
   }
   if (vistaMeta) return { texto: 'Centrado · encuadrando…', listo: false, apuntando: false };
+  const a = fijar.aviso;
+  // "Enderezá" con el sensor de nivel se va solo cuando el celular queda derecho.
+  if (a && !(a.tipo === 'torcido' && estado.nivel !== null && Math.abs(estado.nivel) <= 3)) return { texto: a.texto, listo: false, apuntando: false, aviso: true };
   const d = fijar.descripcion;
   return { texto: d && d.consejo ? d.consejo : '¡Listo! Sacá la foto', listo: true, apuntando: false };
 }
@@ -706,11 +712,7 @@ function pintarEscena(ahora) {
   else if (fase === 'ajustando') texto = 'Ajustá el tamaño con la esquina · se fija al soltar';
   else if (fase === 'fijando') texto = 'Encuadrando…';
   else if (fase === 'fijado') { const f = consejoFijado(); texto = f.texto; listo = f.listo; inmediato = !f.apuntando; }
-  else if (fase === 'libre') texto = detObjetos ? 'Apuntá y tocá ✦ Mejor foto' : 'Cargando la IA…';
-  else {
-    texto = k.mostrarSugerencia ? `${k.texto} · o tocá ✦` : k.texto;
-    listo = k.listo;
-  }
+  else texto = detObjetos ? 'Apuntá y tocá ✦ Mejor foto' : 'Cargando la IA…';
   mostrarConsejo(texto, ahora, inmediato);
   const progreso = progresoAuto(listo && !vistaMeta, ahora);
 
@@ -775,7 +777,7 @@ let pildoraPintada = '';
 function pintarPildora(f) {
   const el = $('pildora');
   const desc = fijar.descripcion ? fijar.descripcion.texto : '';
-  const estadoP = !f ? '' : f.listo ? 'Listo' : f.apuntando ? 'Apuntá' : 'Encuadrando';
+  const estadoP = !f ? '' : f.listo ? 'Listo' : f.apuntando ? 'Apuntá' : f.aviso ? 'Ojo' : 'Encuadrando';
   const clave = f ? `${desc}|${estadoP}` : '';
   if (clave === pildoraPintada) return;
   pildoraPintada = clave;

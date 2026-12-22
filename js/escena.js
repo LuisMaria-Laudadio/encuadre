@@ -31,6 +31,8 @@ const PESO_CLASE = { person: 1.6, dog: 1.4, cat: 1.4, bird: 1.4, horse: 1.3, 'di
 
 // ---------- Saliencia ----------
 
+function limitar(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+
 function desenfocar(a, w, h, pasadas = 2) {
   let src = a, dst = new Float32Array(a.length);
   for (let p = 0; p < pasadas; p++) {
@@ -93,7 +95,32 @@ export function mapaSaliencia(rgba, w, h) {
   const det = normalizar(Float32Array.from(detalleCrudo));
   const mapa = new Float32Array(n);
   for (let i = 0; i < n; i++) { const s = 0.65 * color[i] + 0.35 * det[i]; mapa[i] = s * s; }
-  return { mapa: normalizar(mapa), w, h, brillo, luma: L, detalle: detalleCrudo, color: color0 };
+  const { relieve, confianza } = relieveEnFranjas(L, A, B, w, h);
+  return { mapa: normalizar(mapa), w, h, brillo, luma: L, detalle: detalleCrudo, color: color0, relieve, confianza };
+}
+
+const mediana = (a) => { const s = Float32Array.from(a).sort(); return s[s.length >> 1]; };
+
+// Lo que "sobresale de su franja": cuánto se aparta cada punto del color
+// típico (mediana) de su fila. Un paisaje se arma en franjas horizontales
+// (cielo, mar, pasto): ni las franjas ni el horizonte sobresalen, y un faro,
+// un árbol, el sol o un barco sí. El mapa global de arriba se normaliza contra
+// su propio máximo, así que en una escena vacía igual "encuentra" algo; este
+// no se normaliza y sirve como medida absoluta de si hay un sujeto.
+// Devuelve el mapa (en unidades de color) y la confianza de que haya sujeto (0..1).
+export function relieveEnFranjas(L, A, B, w, h) {
+  const d = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const fila = (C) => mediana(C.subarray(y * w, y * w + w));
+    const mL = fila(L), mA = fila(A), mB = fila(B);
+    for (let x = 0; x < w; x++) { const i = y * w + x; d[i] = Math.hypot(L[i] - mL, 1.4 * (A[i] - mA), B[i] - mB); }
+  }
+  const relieve = desenfocar(d, w, h, 1);
+  // Media de los 6 puntos más altos: alcanza con una manchita (un barco lejos),
+  // pero no con un píxel suelto de ruido.
+  const top = Float32Array.from(relieve).sort().subarray(Math.max(0, relieve.length - 6));
+  const pico = top.reduce((s, v) => s + v, 0) / (top.length || 1);
+  return { relieve, confianza: limitar((pico - 0.1) / 0.15) };
 }
 
 // Suma los objetos detectados al mapa (lo que el modelo reconoce pesa más).
@@ -219,7 +246,6 @@ function interseccion(a, b) {
 }
 export const iou = (a, b) => { const i = area(interseccion(a, b)); return i / (area(a) + area(b) - i || 1); };
 const gauss = (d, s) => Math.exp(-(d * d) / (2 * s * s));
-const limitar = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
 function prepararObjetos(objetos) {
   const lista = objetos
@@ -259,7 +285,9 @@ const PUNTOS_TERCIOS = [[1 / 3, 1 / 3, 1], [2 / 3, 1 / 3, 1], [1 / 3, 2 / 3, 1],
 const PUNTOS_CENTRO = [[0.5, 0.5, 1], [0.5, 1 / 3, 0.95], [0.5, 2 / 3, 0.9]];
 
 const CAMPO = { x: 0, y: 0, w: 1, h: 1 };
-const PESOS = { sujeto: 2.5, cortes: 2.5, tamano: 2, ubicacion: 2.5, bordes: 1.2, horizonte: 1, zoom: 1 };
+const PESOS = { sujeto: 2.5, cortes: 2.5, tamano: 2, ubicacion: 2.5, bordes: 1.2, horizonte: 1, zoom: 1.5 };
+// Debajo de esta confianza (ver relieveEnFranjas) no hay sujeto: no se inventa uno.
+export const CONFIANZA_MINIMA = 0.15;
 export const ZOOMS = [1, 1.25, 1.5, 1.75, 2, 2.5, 3];
 
 // Estilos de encuadre. Cada uno cambia qué se premia:
@@ -279,13 +307,25 @@ export const ESTILOS = {
 };
 
 // Todo lo que la búsqueda necesita, calculado una vez por cuadro.
-export function prepararDatos({ sal, objetos = [], horizonte = null }) {
+// anchoCampo: ancho del campo en píxeles de la cámara (para saber cuánta
+// definición se pierde con el zoom); sin él se supone una cámara de celular.
+export function prepararDatos({ sal, objetos = [], horizonte = null, anchoCampo = 1500 }) {
   const objs = prepararObjetos(objetos);
+  const confianza = sal.confianza ?? 1;
   return {
     int: integral(sal), intDet: integral({ mapa: sal.detalle, w: sal.w, h: sal.h }),
-    luma: sal.luma, w: sal.w, h: sal.h, objetos: objs,
-    sujetoSal: objs.length ? null : sujetoPorSaliencia(sal), horizonte,
+    luma: sal.luma, w: sal.w, h: sal.h, objetos: objs, anchoCampo,
+    sujetoSal: objs.length || confianza < CONFIANZA_MINIMA ? null : sujetoPorSaliencia(sal), horizonte,
+    confianza: objs.length ? 1 : confianza,
   };
+}
+
+// Cuánto cuesta el zoom: poco si sobra definición, mucho si la foto va a
+// quedar chica. Un ×2 sobre un campo de 1080 px da una foto de 540 px.
+export function costoZoom(z, anchoCampo = 1500) {
+  const salida = anchoCampo / z;
+  const k = 0.2 + 0.3 * limitar((1100 - salida) / 600);
+  return limitar(1 - k * (z - 1));
 }
 
 // Detalle medio (por celda del mapa) dentro de un rectángulo.
@@ -350,7 +390,15 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
     partes.sujeto = fr(sujetoSal.caja);
     partes.cortes = 1;
   } else {
-    return { total: 0, partes, sujeto: null };
+    // Sin sujeto (cielo, mar o pasto vacíos): un puntaje bajo, que solo mira
+    // que el horizonte quede en un tercio y que no se haga zoom al vacío.
+    let hz = 0.5;
+    if (horizonte) {
+      const vh = (horizonte.y + horizonte.pendiente * (c.x + c.w / 2 - 0.5) - c.y) / c.h;
+      hz = Math.max(gauss(vh - 1 / 3, 0.06), gauss(vh - 2 / 3, 0.06));
+    }
+    partes.zoom = costoZoom(1 / c.w, datos.anchoCampo);
+    return { total: Math.round(20 * (0.5 + 0.5 * hz) * partes.zoom), partes, sujeto: null };
   }
 
   // Tamaño: que el sujeto ocupe la parte que pide el estilo.
@@ -402,7 +450,7 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
   }
 
   // El zoom digital pierde definición: solo vale si mejora de verdad.
-  partes.zoom = 1 - 0.12 * (1 / c.w - 1);
+  partes.zoom = costoZoom(1 / c.w, datos.anchoCampo);
 
   let suma = 0, pesos = 0;
   for (const [k, val] of Object.entries(partes)) {
@@ -416,7 +464,9 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
     : (0.35 + 0.65 * partes.sujeto) * (0.6 + 0.4 * partes.ubicacion);
   // Lo que queda fuera de lo que ve la cámara es desconocido: se apuesta con cautela.
   const fuera = 1 - area(interseccion(c, CAMPO)) / area(c);
-  return { total: Math.round((suma / pesos) * 100 * factor * (1 - 0.35 * fuera)), partes, sujeto: grupo, principal, fuera };
+  // Un sujeto que apenas se despega del fondo tampoco da una gran foto.
+  const conf = 0.55 + 0.45 * (datos.confianza ?? 1);
+  return { total: Math.round((suma / pesos) * 100 * factor * conf * (1 - 0.35 * fuera)), partes, sujeto: grupo, principal, fuera };
 }
 
 // Busca el mejor recorte de un estilo: primero una grilla gruesa de todos los
@@ -475,8 +525,8 @@ function disponible(id, m, { horizonte, zoomMax }) {
 }
 
 // Mejor recorte de cada estilo más el puntaje de la vista actual.
-export function buscarEstilos({ sal, objetos = [], horizonte = null, vista = { ...CAMPO }, zoomMax = 2, afuera = 0.25, estilos = Object.keys(ESTILOS) }) {
-  const datos = prepararDatos({ sal, objetos, horizonte });
+export function buscarEstilos({ sal, objetos = [], horizonte = null, vista = { ...CAMPO }, zoomMax = 2, afuera = 0.25, estilos = Object.keys(ESTILOS), anchoCampo }) {
+  const datos = prepararDatos({ sal, objetos, horizonte, anchoCampo });
   const porEstilo = {};
   for (const id of estilos) {
     const e = ESTILOS[id];
@@ -507,7 +557,9 @@ export function estabilizar(anterior, mejor, rePuntuar) {
 // Consejo para la escena: cómo llegar desde la vista actual al recorte sugerido.
 // Con un estilo elegido a mano, se muestra aunque el recomendado ya esté bien.
 export function consejoEscena({ resultado, sugerido, vista, horizonte, nivel = null, brillo = 0.5, estilo = 'recomendado' }) {
-  if (!resultado.sujeto || !sugerido) return { texto: 'Apuntá a algo para fotografiar', listo: false, puntaje: 0, mostrarSugerencia: false };
+  if (!resultado.sujeto || !sugerido) {
+    return { texto: 'No veo un sujeto claro: buscá algo que se destaque', listo: false, puntaje: resultado.actual ? resultado.actual.total : 0, mostrarSugerencia: false, aviso: 'sinSujeto' };
+  }
   const e = ESTILOS[estilo] || ESTILOS.recomendado;
   const actual = estilo === 'recomendado' ? resultado.actual : { caja: vista, ...puntuar(vista, resultado.datos, e) };
   // Inclinación: manda el acelerómetro si hay; si no, solo un horizonte largo
@@ -516,14 +568,16 @@ export function consejoEscena({ resultado, sugerido, vista, horizonte, nivel = n
   if (nivel !== null) torcido = Math.abs(nivel) > 3 ? nivel : 0;
   else if (horizonte && horizonte.cobertura >= 0.75 && Math.abs(horizonte.angulo) >= 3 && Math.abs(horizonte.angulo) <= 15) torcido = horizonte.angulo;
   const parecido = iou(sugerido.caja, vista);
-  const mostrar = parecido < 0.85 && (estilo !== 'recomendado' || sugerido.total - actual.total >= 6);
+  // Cuanto más zoom, más tiene que ganar el recorte para que valga la pena.
+  const z = vista.w / sugerido.caja.w;
+  const mostrar = parecido < 0.85 && (estilo !== 'recomendado' || sugerido.total - actual.total >= 6 + 8 * Math.max(0, z - 1));
   const nombre = resultado.objetos.length ? NOMBRES[resultado.objetos[0].categoria] || resultado.objetos[0].categoria : null;
 
-  let texto;
+  let texto, aviso = null;
   const noEntra = resultado.objetos.length && e.extra !== 'textura' && sugerido.partes.sujeto < 0.95;
-  if (torcido) texto = 'Enderezá el celular';
-  else if (noEntra) texto = 'Alejate un poco: el sujeto no entra entero';
-  else if (brillo < 0.16) texto = 'Hay muy poca luz: buscá más luz o apoyá el celular';
+  if (torcido) { texto = 'Enderezá el celular'; aviso = 'torcido'; }
+  else if (noEntra) { texto = 'Alejate un poco: el sujeto no entra entero'; aviso = 'noEntra'; }
+  else if (brillo < 0.16) { texto = 'Hay muy poca luz: buscá más luz o apoyá el celular'; aviso = 'pocaLuz'; }
   else if (mostrar) {
     const zoom = vista.w / sugerido.caja.w;
     const dx = (sugerido.caja.x + sugerido.caja.w / 2 - (vista.x + vista.w / 2)) / vista.w;
@@ -539,7 +593,7 @@ export function consejoEscena({ resultado, sugerido, vista, horizonte, nivel = n
   } else texto = '¡Buen encuadre! Sacá la foto';
 
   return {
-    texto, listo: !mostrar && !torcido && !noEntra, puntaje: actual.total, mostrarSugerencia: mostrar && !noEntra,
+    texto, aviso, listo: !mostrar && !torcido && !noEntra, puntaje: actual.total, mostrarSugerencia: mostrar && !noEntra,
     zoomSugerido: 1 / sugerido.caja.w, nombre, moverCamara: (sugerido.fuera || 0) > 0.01,
   };
 }

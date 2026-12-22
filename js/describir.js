@@ -47,6 +47,36 @@ export function colorMedio(rgba, w, h, r) {
 
 const luz = ([r, g, b]) => (0.299 * r + 0.587 * g + 0.114 * b) / 255;
 
+// Colores que dominan un rectángulo, contando píxel por píxel (el promedio
+// mezcla: un faro rojo y blanco "promedia" rosado). Devuelve hasta dos
+// nombres, el más presente primero; los cromáticos (rojo, verde…) le ganan a
+// blanco/gris/negro si ocupan al menos un cuarto del sujeto.
+export function coloresDominantes(rgba, w, h, r) {
+  const x0 = Math.max(0, Math.floor(r.x * w)), x1 = Math.min(w, Math.ceil((r.x + r.w) * w));
+  const y0 = Math.max(0, Math.floor(r.y * h)), y1 = Math.min(h, Math.ceil((r.y + r.h) * h));
+  const cuenta = new Map();
+  let n = 0;
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+    const i = (y * w + x) * 4;
+    const c = nombreColor([rgba[i], rgba[i + 1], rgba[i + 2]]);
+    const k = cuenta.get(c.masc) || { c, n: 0 };
+    k.n++; cuenta.set(c.masc, k); n++;
+  }
+  if (!n) return [];
+  const lista = [...cuenta.values()].sort((a, b) => b.n - a.n).map((k) => ({ ...k.c, parte: k.n / n }));
+  const cromatico = lista.find((c) => c.calido !== null && c.parte >= 0.25);
+  const primero = cromatico || lista[0];
+  const segundo = lista.find((c) => c !== primero && c.parte >= 0.25);
+  return segundo ? [primero, segundo] : [primero];
+}
+
+// Intersección de dos rectángulos (null si no se tocan).
+function recortar(a, b) {
+  const x = Math.max(a.x, b.x), y = Math.max(a.y, b.y);
+  const x1 = Math.min(a.x + a.w, b.x + b.w), y1 = Math.min(a.y + a.h, b.y + b.h);
+  return x1 > x && y1 > y ? { x, y, w: x1 - x, h: y1 - y } : null;
+}
+
 // sujeto: { caja, nombre? }  horizonte: { y } o null  estilo: id del estilo.
 // Qué parte del cuadro ocupa el sujeto (0 a 1).
 function ocupa(sujeto, cuadro) {
@@ -55,15 +85,23 @@ function ocupa(sujeto, cuadro) {
   return (ix * iy) / Math.max(1e-6, cuadro.w * cuadro.h);
 }
 
+// cuadro: el recorte fijado. Si viene, se describe lo que hay adentro: el
+// sujeto recortado al cuadro, y el fondo y el cielo del cuadro. Si el sujeto
+// queda afuera, no hay nada que describir.
 export function describir(rgba, w, h, { sujeto, horizonte = null, estilo = 'recomendado', cuadro = null }) {
   if (!sujeto || !sujeto.caja) return null;
-  const cs = colorMedio(rgba, w, h, sujeto.caja);
-  const fondo = colorMedio(rgba, w, h, { x: 0, y: 0, w: 1, h: 1 });
+  const marco = cuadro ? recortar(cuadro, { x: 0, y: 0, w: 1, h: 1 }) : { x: 0, y: 0, w: 1, h: 1 };
+  const caja = recortar(sujeto.caja, marco);
+  if (!marco || !caja || caja.w * caja.h < 0.5 * sujeto.caja.w * sujeto.caja.h) return null;
+  const cs = colorMedio(rgba, w, h, caja);
+  const fondo = colorMedio(rgba, w, h, marco);
   if (!cs || !fondo) return null;
-  const col = nombreColor(cs);
+  const dominantes = coloresDominantes(rgba, w, h, caja);
+  const col = dominantes[0] || nombreColor(cs);
   // Cielo: lo que está arriba del horizonte, o la franja de arriba.
   const yh = horizonte ? Math.max(0.05, Math.min(0.9, horizonte.y)) : 0.22;
-  const cc = colorMedio(rgba, w, h, { x: 0, y: 0, w: 1, h: yh * 0.8 });
+  const arriba = recortar({ x: 0, y: 0, w: 1, h: yh * 0.8 }, marco);
+  const cc = arriba ? colorMedio(rgba, w, h, arriba) : null;
   const cielo = cc && (horizonte || luz(cc) > 0.45) ? nombreColor(cc) : null;
   const silueta = luz(cs) < luz(fondo) - 0.18;
   const brilla = luz(cs) > luz(fondo) + 0.12;
@@ -72,19 +110,20 @@ export function describir(rgba, w, h, { sujeto, horizonte = null, estilo = 'reco
   if (sujeto.nombre) texto = silueta ? `${sujeto.nombre} a contraluz` : `${sujeto.nombre} en tonos ${col.pl}`;
   else if (silueta) texto = 'silueta a contraluz';
   else if (brilla) texto = `luz ${col.fem}`;
-  else texto = `detalles ${col.pl}`;
+  else texto = `detalles ${dominantes.length > 1 ? `${col.pl} y ${dominantes[1].pl}` : col.pl}`;
 
   const corto = sujeto.nombre ? `el ${sujeto.nombre}` : silueta ? 'la silueta' : brilla ? `la luz ${col.calido ? 'cálida' : col.fem}` : 'los detalles';
-  // Sujeto chico en un cuadro grande: pedir que se cierre más (salvo en minimalista).
-  const chico = cuadro && estilo !== 'minimalista' && estilo !== 'detalle' && ocupa(sujeto.caja, cuadro) < 0.07;
+  // Sujeto chico en el cuadro fijado: el cuadro ya es el mejor que se puede
+  // (pedir "cerrá más" contradice el "Listo"), así que se aprovecha el aire.
+  const chico = cuadro && estilo !== 'minimalista' && estilo !== 'detalle' && ocupa(caja, marco) < 0.07;
   let consejo;
-  if (chico) consejo = `Aislá ${sujeto.nombre ? `el ${sujeto.nombre}` : `lo ${col.masc}`}: cerrá más el cuadro`;
+  if (chico) consejo = `Dejá aire alrededor ${/^el /.test(corto) ? corto.replace(/^el /, 'del ') : `de ${corto}`}: el espacio también cuenta`;
   else if (estilo === 'minimalista') consejo = 'Dejá aire alrededor: el espacio vacío también cuenta';
   else if (estilo === 'simetrico') consejo = 'Alineá el eje al centro y mantené el celular derecho';
   else if (estilo === 'detalle') consejo = 'Acercate a la textura y dejá afuera lo que distraiga';
   else if (silueta && cielo) consejo = `Medí la luz en el cielo ${cielo.masc}: la silueta queda negra y limpia`;
   else if (col.calido && cielo && cielo.calido === false) consejo = `Encuadrá ${corto} contra el cielo ${cielo.masc}: cálido contra frío`;
   else if (cielo && cielo.masc !== col.masc) consejo = `Encuadrá ${corto} contra el cielo ${cielo.masc}`;
-  else consejo = `Dejá que ${corto} mande en la foto`;
+  else consejo = `Dejá que ${corto} ${/^(los|las) /.test(corto) ? 'manden' : 'mande'} en la foto`;
   return { texto, consejo, color: col.masc, cielo: cielo ? cielo.masc : null };
 }
