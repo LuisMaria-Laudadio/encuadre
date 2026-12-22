@@ -22,13 +22,14 @@ after(async () => {
   await srv?.cerrar();
 });
 
-// Espera a que termine de revelar (sin nota "Revelando…" y con la imagen nueva).
+// Espera a que termine de revelar la vista del editor (sin nota "Revelando…" y con la imagen nueva).
 const revelada = () => page.waitForFunction(() => {
   const f = window.encuadre.fotos[0], img = document.getElementById('visorImagen');
-  return !document.getElementById('visorNota').textContent && f.blob && img.getAttribute('src') === f.url && img.complete;
+  return !document.getElementById('visorNota').textContent && f.url && img.getAttribute('src') === f.url && img.complete;
 }, null, { timeout: 15000 });
 const foto = () => page.evaluate(async () => {
-  const f = window.encuadre.fotos[0], i = await createImageBitmap(f.blob), o = await createImageBitmap(f.original);
+  // La foto grande se revela aparte (la que se guarda en Fotos): completa() la espera.
+  const f = window.encuadre.fotos[0], i = await createImageBitmap(await window.encuadre.completa(f)), o = await createImageBitmap(f.original);
   return { presetId: f.presetId, ajustes: f.ajustes, efectos: f.efectos, marco: f.marco, w: i.width, h: i.height, ow: o.width, oh: o.height, url: f.url,
     rotulo: document.getElementById('visorLookNombre').textContent, previa: !document.getElementById('visorLienzo').hidden };
 });

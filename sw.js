@@ -33,10 +33,12 @@ const ARCHIVOS_APP = [
   'js/detector_trabajador.js',
   'js/dibujo.js',
   'js/encuadre.js',
+  'js/galeria.js',
   'js/escena.js',
   'js/poses.js',
   'js/presets.js',
   'js/rastreo.js',
+  'js/revelador.js',
   'js/trabajador.js',
 ];
 
