@@ -56,6 +56,10 @@ button:focus-visible, label:focus-within { outline: 2px solid var(--guia); outli
 .vivo { position: absolute; inset: 0; overflow: hidden; }
 .vivo.espejo { transform: scaleX(-1); }
 .vivo > video, .vivo > img { position: absolute; left: 0; top: 0; max-width: none; transform-origin: 0 0; will-change: transform; }
+/* El instante congelado (disparo, cambio de lente): encima del video, con su filtro y espejo. */
+.vivo > .congelado { z-index: 1; pointer-events: none; }
+.reactivar { position: absolute; inset: 0; z-index: 3; border: 0; background: rgba(0,0,0,.72); color: var(--ink); font-size: 17px; font-weight: 600; padding: 24px; }
+.linterna { width: 28px; padding: 0; display: grid; place-items: center; }
 .vineta { position: absolute; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(ellipse at center, transparent 45%, #000 100%); }
 .fecha-previa { position: absolute; right: 5.6%; bottom: 4.4%; font: 600 clamp(11px, 3.4vw, 18px) "Courier New", ui-monospace, monospace; color: #ffb35c; text-shadow: 0 0 6px rgba(255,120,30,.9); pointer-events: none; }
 .flash { position: absolute; inset: 0; background: #000; opacity: 0; pointer-events: none; }
@@ -120,6 +124,12 @@ button:focus-visible, label:focus-within { outline: 2px solid var(--guia); outli
 .disparador span { display: block; width: 100%; height: 100%; border-radius: 50%; background: #fff; transition: transform .12s, background .2s; }
 .disparador:active span { transform: scale(.88); }
 .disparador.listo { border-color: var(--listo); }
+/* Mientras saca la foto (takePhoto) queda apretado; esperando quietud, anillo amarillo. */
+.disparador:disabled { cursor: default; }
+.disparador:disabled span { transform: scale(.88); }
+.disparador.esperando { border-color: var(--guia); }
+.disparador.esperando span { animation: quieto .4s ease-in-out infinite alternate; }
+@keyframes quieto { to { transform: scale(.82); opacity: .8; } }
 .redondo { justify-self: end; width: 46px; height: 46px; border-radius: 50%; border: 0; background: rgba(255,255,255,.14); display: grid; place-items: center; color: var(--ink); }
 
 /* ---------- Visor de fotos (como editar en Fotos) ---------- */
@@ -161,8 +171,18 @@ button:focus-visible, label:focus-within { outline: 2px solid var(--guia); outli
 .visor-acciones { display: flex; justify-content: space-between; align-items: center; padding: 0 20px; }
 .visor-nota { margin: 0; text-align: center; font-size: 13px; color: var(--ink2); min-height: 1.2em; }
 
-@media (prefers-reduced-motion: reduce) { .flash.on, .galeria.salto { animation: none; } .escanear { transition: none; } .chevron { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .flash.on, .galeria.salto, .disparador.esperando span { animation: none; } .escanear { transition: none; } .chevron { transition: none; } }
 @media (min-width: 700px) { .barra, .controles, .estado { max-width: 560px; width: 100%; margin: 0 auto; } }
+/* Teléfono en horizontal: el visor a la izquierda con toda la altura y los
+   controles en una columna a la derecha (si no, el visor quedaba de 132×176). */
+@media (orientation: landscape) and (max-height: 560px) {
+  .camara { grid-template-columns: minmax(0, 1fr) minmax(260px, 36%); grid-template-rows: auto auto minmax(0, 1fr);
+    padding: var(--sa-t) env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px); }
+  .escenario { grid-column: 1; grid-row: 1 / -1; }
+  .barra { grid-column: 2; grid-row: 1; }
+  .estado { grid-column: 2; grid-row: 2; }
+  .controles { grid-column: 2; grid-row: 3; align-content: end; overflow-y: auto; }
+}
 
 /* Instalar como app (PWA). */
 .instalar { margin-top: 14px; border: 0; background: none; color: var(--guia); font-size: 15px; font-weight: 600; padding: 8px 12px; }

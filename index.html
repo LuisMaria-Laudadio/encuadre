@@ -43,13 +43,16 @@
       <svg viewBox="0 0 24 12" width="22" height="11" aria-hidden="true"><path d="M3 9.5 12 3l9 6.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
     </button>
     <div class="barra-der">
+      <button id="botonLinterna" class="capsula linterna" type="button" aria-pressed="false" aria-label="Linterna" hidden>
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M13.5 2.5 5 13.5h6l-1 8 8.5-11h-6z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+      </button>
       <button id="botonProporcion" class="capsula" type="button" aria-label="Proporción">3:4</button>
     </div>
   </header>
 
   <section class="escenario" id="escenario">
     <div class="cuadro" id="cuadro">
-      <div class="vivo" id="vivo"></div>
+      <div class="vivo" id="vivo"><canvas id="congelado" class="congelado" hidden></canvas></div>
       <div class="vineta" id="vineta"></div>
       <div class="fecha-previa" id="fechaPrevia" hidden></div>
       <canvas id="lienzoCapa"></canvas>
@@ -58,6 +61,7 @@
         <div id="pildora" class="pildora" hidden aria-live="polite"></div>
       <p class="tip-pose" id="tipPose" hidden></p>
       <div class="zooms" id="zooms" aria-label="Zoom"></div>
+      <button id="reactivar" class="reactivar" type="button" hidden>Tocá para reactivar la cámara</button>
       <button id="botonEscanear" class="escanear" type="button" aria-label="Buscar la mejor foto">✦ Mejor foto</button>
     </div>
   </section>

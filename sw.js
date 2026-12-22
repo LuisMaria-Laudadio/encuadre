@@ -10,7 +10,7 @@
 // Al cambiar algo de este archivo, subí VERSION: el navegador instala el nuevo
 // y borra los cachés viejos.
 
-const VERSION = 'v1';
+const VERSION = 'v2';
 const APP = `encuadre-app-${VERSION}`;
 const MODELOS = 'encuadre-modelos-v1'; // no depende de VERSION: no se vuelven a bajar
 
@@ -24,6 +24,7 @@ const ARCHIVOS_APP = [
   'iconos/apple-touch-icon.png',
   'iconos/favicon-32.png',
   'js/app.js',
+  'js/camara.js',
   'js/analisis.js',
   'js/describir.js',
   'js/detector.js',

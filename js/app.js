@@ -15,12 +15,15 @@ import {
   COLOR, dibujarGrilla, dibujarCaja, dibujarFantasma, dibujarEsqueleto, dibujarNivel, svgPose,
   dibujarObjetos, dibujarHorizonte, dibujarSugerencia,
 } from './dibujo.js';
+import {
+  rangoZoom, botonesZoom, escalarCaja, centrada, dentroDelCampo, opticoPara, recorteFoto, espejarRect,
+  tamanoSalida, grises, elegirVersion, magnitudGiro, suavizar, umbralQuieto,
+} from './camara.js';
 
 const $ = (id) => document.getElementById(id);
 const PROPORCIONES = [['3:4', 3 / 4], ['9:16', 9 / 16], ['1:1', 1], ['4:5', 4 / 5]];
 const MODOS_UI = [['escena', 'Escena'], ['personas', 'Personas']];
 const PLANOS = [['cuerpo', 'Cuerpo'], ['medio', 'Medio'], ['retrato', 'Retrato']];
-const ZOOMS_UI = [1, 1.5, 2, 3];
 const PLANTILLAS = new Map(POSES.map((p) => [p.id, construirPose(p)]));
 const ESPERA_AUTO = 900;      // ms quieto y bien encuadrado antes del disparo automático
 const CADA_ANALISIS = 220;    // ms mínimos entre análisis de la escena
@@ -40,6 +43,15 @@ const guardarPrefs = () => {
 let detObjetos = null, detPose = null, cargaPose = null;
 let fuente = null;            // { el, tipo: 'video' | 'imagen' }
 let flujo = null;             // MediaStream de la cámara
+let pista = null;             // su pista de video
+let capturador = null;        // ImageCapture de esa pista (foto en alta)
+// Zoom de la lente (constraint `zoom`), si la cámara lo tiene. `actual` es el
+// zoom con que se ve hoy el campo: todo lo que está en coordenadas del campo
+// (vista, cuadro fijado) está medido con esa lente.
+const optico = { rango: null, actual: 1, pedido: 0, cola: Promise.resolve() };
+const linterna = { hay: false, prendida: false };
+// Giro del teléfono suavizado (°/s), para la antitrepidación.
+const movimiento = { giro: null, t: -1e9 };
 let ts = 0;                   // marca de tiempo creciente para MediaPipe
 let ultimoTiempoVideo = -1, imagenPendiente = false;
 let dpr = 1, cuadroW = 1, cuadroH = 1;
@@ -86,7 +98,11 @@ function rectFuente() {
   return { x: c.x + vista.x * c.w, y: c.y + vista.y * c.h, w: vista.w * c.w, h: vista.h * c.h };
 }
 // Zoom digital máximo según la resolución de la cámara (no bajar de ~500 px de ancho).
-const zoomMax = () => (fuente ? Math.min(3, Math.max(2, campo().w / 500)) : 2);
+const zoomDigitalMax = () => (fuente ? Math.min(3, Math.max(2, campo().w / 500)) : 2);
+// Zoom máximo sobre el campo actual: el digital, más lo que le quede a la lente.
+const zoomMax = () => zoomDigitalMax() * (optico.rango ? Math.max(1, optico.rango.max / optico.actual) : 1);
+// Zoom total (1 = la cámara principal) de una vista.
+const zoomTotal = (v = vista) => optico.actual / v.w;
 
 // ---------- Análisis en segundo plano ----------
 
@@ -204,30 +220,126 @@ async function abrirCamara() {
   }
 }
 
+// Cada pedido de cámara tiene su número: si mientras esperaba llegó otro
+// (doble toque en girar, volver de segundo plano), el viejo se descarta y se
+// para, así no queda ninguna cámara prendida sin dueño.
+let generacion = 0;
 async function iniciarCamara() {
-  if (flujo) flujo.getTracks().forEach((t) => t.stop());
+  const gen = ++generacion;
+  pararFlujo();
   const video = fuente && fuente.tipo === 'video' ? fuente.el : document.createElement('video');
   video.playsInline = true; video.muted = true; video.setAttribute('playsinline', ''); video.setAttribute('muted', '');
+  let nuevo;
   try {
-    flujo = await navigator.mediaDevices.getUserMedia({
+    nuevo = await navigator.mediaDevices.getUserMedia({
       audio: false,
       video: { facingMode: estado.frontal ? 'user' : 'environment', width: { ideal: 1920 }, height: { ideal: 1440 } },
     });
   } catch (e) {
     // Compus sin cámara trasera o con cámaras virtuales: cualquier cámara sirve.
+    if (gen !== generacion) return;
     if (e.name !== 'NotFoundError' && e.name !== 'OverconstrainedError') throw e;
-    flujo = await navigator.mediaDevices.getUserMedia({ audio: false, video: true });
+    nuevo = await navigator.mediaDevices.getUserMedia({ audio: false, video: true });
   }
+  if (gen !== generacion) { nuevo.getTracks().forEach((t) => t.stop()); return; }
+  flujo = nuevo;
+  prepararPista(flujo.getVideoTracks()[0]);
   video.srcObject = flujo;
-  await video.play();
-  usarFuente({ el: video, tipo: 'video' });
+  vigilarTamano(video);
+  await reproducir(video);
+  if (gen === generacion) usarFuente({ el: video, tipo: 'video' });
 }
+
+function pararFlujo() {
+  if (flujo) flujo.getTracks().forEach((t) => t.stop());
+  flujo = null; pista = null; capturador = null;
+  optico.rango = null; optico.actual = 1; optico.pedido++;
+  linterna.hay = linterna.prendida = false;
+  pintarLinterna();
+}
+
+// Si el navegador no deja reproducir (iOS a veces, al volver a la app), se
+// pide un toque: con un gesto del usuario sí deja.
+async function reproducir(video) {
+  try {
+    // play() puede quedar colgado (iOS al volver a la app): con plazo.
+    await Promise.race([video.play(), espera(3000).then(() => { throw new Error('play() no responde'); })]);
+    $('reactivar').hidden = true;
+  } catch (e) {
+    if (e.name === 'AbortError') return; // se cambió la fuente mientras tanto
+    console.warn('No pude reproducir la cámara', e);
+    $('reactivar').hidden = false;
+  }
+}
+
+// Lo que puede la cámara: zoom de lente y linterna. Sin eso, todo queda como antes.
+function prepararPista(t) {
+  pista = t || null;
+  if (!pista) return;
+  let cap = {};
+  try { cap = pista.getCapabilities ? pista.getCapabilities() : {}; } catch { /* Firefox viejo */ }
+  optico.rango = rangoZoom(cap.zoom);
+  if (optico.rango) {
+    const z = pista.getSettings().zoom;
+    if (typeof z === 'number' && z > 0) optico.actual = z;
+  }
+  linterna.hay = cap.torch === true || (Array.isArray(cap.torch) && cap.torch.includes(true));
+  pintarLinterna();
+  // En iOS, al volver de segundo plano la pista puede terminar o quedar muda.
+  pista.addEventListener('ended', () => revisarCamara());
+  pista.addEventListener('mute', () => revisarCamara());
+}
+
+// Si cambia el tamaño del video (rotó, o la cámara cambió de formato) las
+// coordenadas del campo ya no valen: se empieza de cero.
+function vigilarTamano(video) {
+  if (video.dataset.vigilado) return;
+  video.dataset.vigilado = '1';
+  let antes = '';
+  video.addEventListener('resize', () => {
+    const t = `${video.videoWidth}x${video.videoHeight}`;
+    if (antes && t !== antes && fuente && fuente.el === video) reiniciarAnalisis();
+    antes = t;
+  });
+}
+
+// ---------- Cámara a prueba de segundo plano ----------
+//
+// iOS (sobre todo la app instalada) al volver de otra app o de la pantalla
+// bloqueada puede dejar la pista terminada o muda y el video en negro. Se
+// reabre solo si hace falta: cortar y pedir la cámara de más puede volver a
+// pedir el permiso.
+let revisando = false, reabriendo = false;
+const camaraEnUso = () => !document.hidden && fuente && fuente.tipo === 'video' && !$('camara').hidden && !$('visor').open;
+async function revisarCamara() {
+  if (revisando || reabriendo || !camaraEnUso()) return;
+  const t = pista;
+  if (!t) return;
+  revisando = true;
+  try {
+    // Muda puede ser un instante (iOS la silencia al sacar la foto o al
+    // cambiar de formato): se espera antes de reabrir.
+    if (t.readyState === 'live' && t.muted) {
+      await espera(800);
+      if (t !== pista || !camaraEnUso() || disparando) return;
+    }
+    if (t.readyState === 'ended' || t.muted) await reabrir();
+    else if (fuente.el.paused) await reproducir(fuente.el);
+  } finally { revisando = false; }
+}
+async function reabrir() {
+  reabriendo = true;
+  try { await iniciarCamara(); } catch (e) { console.error(e); $('reactivar').hidden = false; } finally { reabriendo = false; }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) revisarCamara(); });
+window.addEventListener('pageshow', () => revisarCamara());
 
 async function abrirFoto(archivo) {
   const img = new Image();
   img.src = URL.createObjectURL(archivo);
   await img.decode();
-  if (flujo) { flujo.getTracks().forEach((t) => t.stop()); flujo = null; }
+  generacion++; // un pedido de cámara en curso ya no vale
+  pararFlujo();
   estado.frontal = false;
   usarFuente({ el: img, tipo: 'imagen' });
   mostrarCamara();
@@ -243,6 +355,7 @@ function usarFuente(f) {
 
 function reiniciarAnalisis() {
   vista = { x: 0, y: 0, w: 1, h: 1 }; vistaMeta = null; vistaColocada = '';
+  optico.pedido++; // un cambio de lente a medias ya no mueve la vista
   crudos = null; ultimoTiempoVideo = -1; imagenPendiente = true;
   Object.assign(escena, { r: null, objetos: [], ultimoObjetos: -1e9, ultimoAnalisis: -1e9, pedirVista: false, dibujada: null, sucio: true, presetVisto: null, presetVeces: 0 });
   analista.reiniciar();
@@ -273,6 +386,12 @@ function escucharMovimiento() {
   if (escuchando) return;
   escuchando = true;
   window.addEventListener('devicemotion', (e) => {
+    const giro = magnitudGiro(e.rotationRate);
+    if (giro !== null) {
+      const t = performance.now();
+      movimiento.giro = suavizar(movimiento.giro, giro, t - movimiento.t);
+      movimiento.t = t;
+    }
     const g = e.accelerationIncludingGravity;
     if (!g || g.x === null || g.y === null) return;
     let a = (Math.atan2(g.x, g.y) * 180) / Math.PI;
@@ -336,7 +455,8 @@ function animarVista(ahora) {
 
 function bucle(ahora) {
   requestAnimationFrame(bucle);
-  if (!fuente || $('camara').hidden) return;
+  // Con el editor abierto la cámara no analiza ni dispara (el stream sigue).
+  if (!fuente || $('camara').hidden || $('visor').open) return;
   const [w, h] = dims();
   if (!w || !h) return;
   animarVista(ahora);
@@ -423,7 +543,7 @@ function aCampo(u, v) {
 const lt = document.createElement('canvas');
 const ct = lt.getContext('2d', { willReadFrequently: true });
 const RASTREO_ANCHO = 96, CADA_RASTREO = 45;
-const fijar = { fase: 'libre', desde: 0, caja: null, base: null, objetivo: null, arrastre: null, ultimaInteraccion: 0, ultimoRastreo: 0, pedidoDesde: 0, apuntando: false };
+const fijar = { fase: 'libre', desde: 0, caja: null, base: null, objetivo: null, arrastre: null, ultimaInteraccion: 0, ultimoRastreo: 0, pedidoDesde: 0, apuntando: false, lente: false, epoca: 0, pedido: 0 };
 
 function cambiarFase(fase) {
   fijar.fase = fase; fijar.desde = performance.now(); escena.sucio = true; consejoMostrado = '';
@@ -443,7 +563,9 @@ async function escanear() {
   if (fijar.fase !== 'libre') { soltarFijado(); return; }
   cambiarFase('escaneando');
   const id = ++escena.escaneos, t0 = performance.now();
-  const vigente = () => escena.escaneos === id && fijar.fase === 'escaneando';
+  const vigente = () => escena.escaneos === id && fijar.fase === 'escaneando' && estado.modo === 'escena';
+  // El análisis queda medido con esta lente y esta vista (para reusarlo después).
+  escena.opticoEscaneo = optico.actual; escena.vistaEscaneo = { ...vista }; escena.zoomMaxEscaneo = zoomMax();
   try {
     analista.reiniciar(); // cada búsqueda empieza de cero
     escena.objetos = [];
@@ -454,7 +576,7 @@ async function escanear() {
     if (lm.width !== MW || lm.height !== MH) { lm.width = MW; lm.height = MH; }
     cm.drawImage(fuente.el, c.x, c.y, c.w, c.h, 0, 0, MW, MH);
     const px = cm.getImageData(0, 0, MW, MH).data;
-    const r = await recibir(analista.pedir({ vista: { ...vista }, zoomMax: zoomMax(), estilo: estado.estilo, nivel: estado.nivel, rgba: px, w: MW, h: MH, objetos: escena.objetos, suavizar: false, afuera: 0 }, [px.buffer]));
+    const r = await recibir(analista.pedir({ vista: { ...vista }, zoomMax: escena.zoomMaxEscaneo, estilo: estado.estilo, nivel: estado.nivel, rgba: px, w: MW, h: MH, objetos: escena.objetos, suavizar: false, afuera: 0 }, [px.buffer]));
     if (!vigente()) return;
     if (!r) throw new Error('sin resultado');
     // La barrida se ve un momento aunque el análisis sea rapidísimo.
@@ -474,6 +596,25 @@ function soltarFijado() {
   fijar.caja = fijar.objetivo = fijar.arrastre = null;
   fijar.apuntando = false;
   vistaMeta = { x: 0, y: 0, w: 1, h: 1 };
+  // Con lente: vuelve a la principal (1×), como el zoom digital vuelve a 1×.
+  if (optico.rango && Math.abs(optico.actual - 1) > 0.01) {
+    irALente(1).then((vigente) => { if (vigente && fijar.fase === 'libre') vistaMeta = { x: 0, y: 0, w: 1, h: 1 }; });
+  }
+}
+
+// El análisis del último escaneo está medido con la lente de ese momento.
+const aEscaneo = (c) => escalarCaja(c, (escena.opticoEscaneo || optico.actual) / optico.actual);
+const deEscaneo = (c) => c && escalarCaja(c, optico.actual / (escena.opticoEscaneo || optico.actual));
+
+// Cambiar de estilo con un cuadro fijado: se recalcula con el mismo análisis
+// (sin volver a mirar) y se propone el cuadro del estilo nuevo.
+async function reproponer() {
+  if (estado.modo !== 'escena' || fijar.fase === 'libre' || fijar.fase === 'escaneando' || !escena.vistaEscaneo) return;
+  const id = ++escena.escaneos;
+  const r = await recibir(analista.pedir({ vista: escena.vistaEscaneo, zoomMax: escena.zoomMaxEscaneo, estilo: estado.estilo, nivel: estado.nivel, afuera: 0 }));
+  if (!r || id !== escena.escaneos || estado.modo !== 'escena' || fijar.fase === 'libre' || fijar.fase === 'escaneando') return;
+  proponerCuadro({ ...r, sugerido: r.sugerido && { ...r.sugerido, caja: deEscaneo(r.sugerido.caja) } });
+  fijarCuadro();
 }
 
 // Llega un análisis mientras se escanea: se propone el cuadro.
@@ -488,22 +629,144 @@ function proponerCuadro(r) {
 
 async function fijarCuadro() {
   if (fijar.fase !== 'ajustando') return;
-  const pedida = { ...fijar.caja };
+  const pedida = { ...fijar.caja }, id = ++fijar.pedido;
   cambiarFase('fijando');
   // Con el tamaño elegido, el analizador busca la mejor posición cerca.
   let caja = pedida;
   try {
-    const r = await analista.pedir({ refinar: pedida, estilo: estado.estilo, afuera: 0 });
-    if (r && r.refinada) { caja = r.refinada.caja; fijar.total = r.refinada.total; fijar.descripcion = r.descripcion || fijar.descripcion; }
+    const r = await analista.pedir({ refinar: aEscaneo(pedida), estilo: estado.estilo, afuera: 0 });
+    if (r && r.refinada) { caja = deEscaneo(r.refinada.caja); fijar.total = r.refinada.total; fijar.descripcion = r.descripcion || fijar.descripcion; }
   } catch (e) { console.error(e); }
-  if (fijar.fase !== 'fijando') return;
+  if (fijar.fase !== 'fijando' || id !== fijar.pedido || estado.modo !== 'escena') return;
   fijar.caja = caja; fijar.base = { ...caja }; fijar.objetivo = { ...caja };
-  analista.reiniciarRastreo();
+  analista.reiniciarRastreo(); fijar.epoca++;
+  // Con lente: la parte centrada del zoom la hace la lente (más resolución),
+  // el resto el digital. Si el cuadro se sale aun así, se apunta sin cambiar de lente.
+  let z = optico.actual;
+  if (optico.rango && pista) z = opticoPara(caja, optico.actual, optico.rango);
   // Si el cuadro se sale de lo que ve la cámara, primero hay que apuntar:
   // la vista queda abierta y se marca hacia dónde mover el celular.
-  fijar.apuntando = desvio(caja) > 0.03;
-  vistaMeta = fijar.apuntando ? { x: 0, y: 0, w: 1, h: 1 } : limitarAlCampo(caja);
+  fijar.apuntando = desvio(escalarCaja(caja, z / optico.actual)) > 0.03;
+  if (fijar.apuntando || z === optico.actual) {
+    vistaMeta = fijar.apuntando ? { x: 0, y: 0, w: 1, h: 1 } : limitarAlCampo(caja);
+    cambiarFase('fijado');
+    return;
+  }
   cambiarFase('fijado');
+  fijar.lente = true; // sin seguimiento mientras cambia la lente
+  try {
+    const vigente = await irALente(z);
+    if (!vigente || fijar.fase !== 'fijado' || id !== fijar.pedido) return;
+  } finally { fijar.lente = false; }
+  vistaMeta = limitarAlCampo(fijar.objetivo); // ya reescalado a la lente nueva
+}
+
+// ---------- Lente (zoom óptico) ----------
+
+// Espera a que termine la animación de la vista (o a que otro pedido la reemplace).
+async function finDeVista(id, tope = 900) {
+  const t0 = performance.now();
+  while (vistaMeta && id === optico.pedido && performance.now() - t0 < tope) await espera(16);
+}
+// Espera unos cuadros de video: los primeros después de cambiar la lente
+// pueden venir todavía con el zoom viejo.
+function cuadrosNuevos(n) {
+  return new Promise((listo) => {
+    const v = fuente && fuente.el;
+    if (!v || !v.requestVideoFrameCallback) { setTimeout(listo, 120); return; }
+    const plazo = setTimeout(listo, 300);
+    let k = 0;
+    const paso = () => { if (++k >= n) { clearTimeout(plazo); listo(); } else v.requestVideoFrameCallback(paso); };
+    v.requestVideoFrameCallback(paso);
+  });
+}
+
+// Lleva la lente a `z`. Si acerca, primero el digital hace el mismo recorte
+// central que va a dar la lente, y ahí se cambia: no hay salto de encuadre,
+// solo de nitidez. Devuelve si este pedido sigue vigente (si la lente no
+// pudo cambiar, queda como estaba y el digital hace todo).
+async function irALente(z) {
+  const id = ++optico.pedido;
+  if (!optico.rango || !pista) return true;
+  z = Math.min(optico.rango.max, Math.max(optico.rango.min, z));
+  const f = z / optico.actual;
+  if (Math.abs(f - 1) < 0.01) return true;
+  if (f > 1) {
+    vistaMeta = centrada(1 / f);
+    await finDeVista(id);
+    if (id !== optico.pedido) return false;
+  }
+  // Un cambio de lente por vez (applyConstraints en paralelo se pisan).
+  optico.cola = optico.cola.then(() => cambiarOptico(z)).catch(() => false);
+  await optico.cola;
+  return id === optico.pedido;
+}
+
+// Aplica el zoom a la pista y reescala todo lo que está en coordenadas del campo.
+async function cambiarOptico(z) {
+  const t = pista, antes = optico.actual;
+  if (!t || t.readyState !== 'live' || !optico.rango) return false;
+  congelar(); // tapa el salto de lente (color y exposición cambian de golpe)
+  try {
+    await t.applyConstraints(restricciones({ zoom: z }));
+    if (t !== pista) return false;
+    const real = t.getSettings().zoom;
+    await cuadrosNuevos(2);
+    if (t !== pista) return false;
+    const nuevo = typeof real === 'number' && real > 0 ? real : z;
+    optico.actual = nuevo;
+    reescalarCampo(nuevo / antes);
+    return true;
+  } catch (e) {
+    // Si la cámara no acepta el zoom, queda el digital (como sin lente).
+    console.warn('No pude cambiar el zoom de la lente: sigo con el digital', e);
+    if (t === pista) optico.rango = null;
+    return false;
+  } finally {
+    descongelar(160);
+    pintarZooms();
+  }
+}
+
+// Las restricciones avanzadas van juntas (zoom y linterna), así un cambio no
+// apaga el otro.
+function restricciones(cambio) {
+  const a = {};
+  if (optico.rango) a.zoom = cambio.zoom ?? optico.actual;
+  if (linterna.hay) a.torch = cambio.torch ?? linterna.prendida;
+  return { advanced: [a] };
+}
+
+function reescalarCampo(f) {
+  vista = dentroDelCampo(escalarCaja(vista, f));
+  if (vistaMeta) vistaMeta = dentroDelCampo(escalarCaja(vistaMeta, f));
+  for (const k of ['caja', 'base', 'objetivo']) if (fijar[k]) fijar[k] = escalarCaja(fijar[k], f);
+  // El seguimiento compara contra el último cuadro: con otra lente, de cero.
+  if (fijar.objetivo) fijar.base = { ...fijar.objetivo };
+  analista.reiniciarRastreo(); fijar.epoca++;
+  // Esqueleto de Personas, en coordenadas del video (el zoom también es centrado).
+  if (crudos) crudos = crudos.map((p) => ({ ...p, x: 0.5 + (p.x - 0.5) * f, y: 0.5 + (p.y - 0.5) * f }));
+  vistaColocada = ''; escena.sucio = true;
+}
+
+// Congela lo que se ve (un canvas encima del video, con el mismo filtro y
+// espejo) y lo funde después: para el disparo y para el cambio de lente.
+const lcg = $('congelado');
+let descongelarEn = 0;
+function congelar() {
+  if (!fuente || fuente.tipo !== 'video' || !dims()[0]) return;
+  const r = rectFuente(), W = Math.max(1, Math.round(cuadroW * dpr)), H = Math.max(1, Math.round(cuadroH * dpr));
+  if (lcg.width !== W || lcg.height !== H) { lcg.width = W; lcg.height = H; }
+  try { lcg.getContext('2d').drawImage(fuente.el, r.x, r.y, r.w, r.h, 0, 0, W, H); } catch { return; }
+  clearTimeout(descongelarEn);
+  lcg.style.transition = 'none'; lcg.style.opacity = '1'; lcg.hidden = false;
+}
+function descongelar(ms = 160) {
+  if (lcg.hidden) return;
+  void lcg.offsetWidth;
+  lcg.style.transition = `opacity ${ms}ms ease-out`; lcg.style.opacity = '0';
+  clearTimeout(descongelarEn);
+  descongelarEn = setTimeout(() => { lcg.hidden = true; }, ms + 30);
 }
 
 const limitarAlCampo = (c) => ({ x: Math.min(1 - c.w, Math.max(0, c.x)), y: Math.min(1 - c.h, Math.max(0, c.y)), w: c.w, h: c.h });
@@ -511,15 +774,16 @@ const limitarAlCampo = (c) => ({ x: Math.min(1 - c.w, Math.max(0, c.x)), y: Math
 // Seguimiento: el objetivo se mueve con el contenido de la escena y la vista lo sigue.
 let rastreando = false;
 function rastrear(ahora) {
-  if (fuente.tipo !== 'video' || rastreando || ahora - fijar.ultimoRastreo < CADA_RASTREO) return;
+  if (fuente.tipo !== 'video' || rastreando || fijar.lente || ahora - fijar.ultimoRastreo < CADA_RASTREO) return;
   fijar.ultimoRastreo = ahora;
   const c = campo();
   const TW = RASTREO_ANCHO, TH = Math.round(RASTREO_ANCHO / proporcion());
   if (lt.width !== TW || lt.height !== TH) { lt.width = TW; lt.height = TH; }
   ct.drawImage(fuente.el, c.x, c.y, c.w, c.h, 0, 0, TW, TH);
   rastreando = true;
+  const epoca = fijar.epoca;
   analista.rastrear(ct.getImageData(0, 0, TW, TH).data, TW, TH).then((mov) => {
-    if (fijar.fase !== 'fijado' || !mov) return;
+    if (fijar.fase !== 'fijado' || !mov || epoca !== fijar.epoca || fijar.lente) return;
     fijar.objetivo = { ...fijar.base, x: fijar.base.x + mov.x, y: fijar.base.y + mov.y };
     escena.sucio = true;
   }).catch((e) => console.error(e)).finally(() => { rastreando = false; });
@@ -543,7 +807,7 @@ function actualizarApuntado() {
 }
 // La vista sigue al objetivo suave en cada cuadro de pantalla.
 function seguirObjetivo(dt) {
-  if (fijar.fase !== 'fijado' || !fijar.objetivo) return;
+  if (fijar.fase !== 'fijado' || !fijar.objetivo || fijar.lente) return;
   actualizarApuntado();
   if (fijar.apuntando) return;
   if (vistaMeta) return; // primero termina el zoom de entrada; después lo sigue
@@ -724,7 +988,7 @@ function pintarEscena(ahora) {
   if ((fase === 'ajustando' || fase === 'fijando') && fijar.caja) {
     const d = aVista(fijar.caja);
     const desc = fijar.descripcion ? fijar.descripcion.texto + ' · ' : '';
-    dibujarSugerencia(cc, W, H, d, desc + milimetros(1 / fijar.caja.w));
+    dibujarSugerencia(cc, W, H, d, desc + milimetros(zoomTotal(fijar.caja)));
     dibujarEsquina(cc, W, H, d);
   }
   if (fase === 'fijado' && fijar.objetivo) {
@@ -785,6 +1049,14 @@ function formatoZoom(z) { return '×' + (Math.round(z * 10) / 10).toString().rep
 
 function irAZoom(z) {
   if (fijar.fase !== 'libre') cambiarFase('libre');
+  if (optico.rango && pista) {
+    // Con lente: la lente hace todo lo que puede (centrado) y el digital el resto.
+    irALente(z).then((vigente) => {
+      if (!vigente) return;
+      vistaMeta = centrada(Math.min(1, optico.actual / z)); pintarZooms();
+    });
+    return;
+  }
   const w = 1 / z;
   const cx = vista.x + vista.w / 2, cy = vista.y + vista.h / 2;
   const x = Math.min(1 - w, Math.max(0, cx - w / 2)), y = Math.min(1 - w, Math.max(0, cy - w / 2));
@@ -792,15 +1064,16 @@ function irAZoom(z) {
 }
 
 function pintarZooms() {
-  const zm = zoomMax();
-  const actual = 1 / (vistaMeta ? vistaMeta.w : vista.w);
-  const opciones = ZOOMS_UI.filter((z) => z <= zm + 1e-6);
+  // Zoom total (lente × digital); sin lente es el digital, como siempre.
+  const zm = optico.rango ? optico.rango.max * zoomDigitalMax() : zoomMax();
+  const actual = zoomTotal(vistaMeta || vista);
+  const opciones = botonesZoom(optico.rango, zm);
   // Como en iOS: el botón activo muestra el zoom real ("2,3×"), los otros solo el número.
   let activo = 0;
   opciones.forEach((z, i) => { if (actual >= z - 0.05) activo = i; });
   $('zooms').innerHTML = opciones.map((z, i) => {
     const n = (i === activo ? Math.round(actual * 10) / 10 : z).toString().replace('.', ',');
-    return `<button type="button" data-zoom="${z}" aria-pressed="${i === activo}">${i === activo ? n + '×' : n}</button>`;
+    return `<button type="button" data-zoom="${z}" aria-pressed="${i === activo}" aria-label="Zoom ${String(z).replace('.', ',')}×">${i === activo ? n + '×' : n}</button>`;
   }).join('');
 }
 
@@ -893,28 +1166,121 @@ const aBlob = (c, q) => new Promise((r) => c.toBlob(r, 'image/jpeg', q));
 
 // La foto se guarda sin filtro (`original`) y se revela con el look elegido:
 // así el filtro y el marco se pueden cambiar después de sacarla.
+//
+// Con ImageCapture.takePhoto() (iOS 18.4+, Android) la foto sale de la
+// canalización de fotos, a la resolución del sensor, recortada igual que el
+// video. Si no está, falla, tarda o no coincide con lo que se veía, va el
+// cuadro del video, como siempre.
+let disparando = false;
 async function disparar() {
-  if (!fuente) return;
+  if (!fuente || disparando || $('visor').open) return;
   const [w] = dims();
   if (!w) return;
-  ultimoDisparo = performance.now();
-  const rec = rectFuente();
-  const c = nuevoLienzo(Math.round(rec.w), Math.round(rec.h));
-  const g = c.getContext('2d', { willReadFrequently: true });
-  if (estado.frontal) { g.translate(c.width, 0); g.scale(-1, 1); }
-  g.drawImage(fuente.el, rec.x, rec.y, rec.w, rec.h, 0, 0, c.width, c.height);
-  g.setTransform(1, 0, 0, 1, 0, 0);
-  const flash = $('flash');
-  flash.classList.remove('on'); void flash.offsetWidth; flash.classList.add('on');
-  const estabaFijado = fijar.fase === 'fijado';
-  const foto = {
-    original: await aBlob(c, 0.95), presetId: estado.presetId, ajustes: {}, efectos: efectosDe(presetElegido()), marco: 'ninguno', version: 0, nombre: nombreArchivo(), miniaturas: null,
-    info: { estilo: estado.modo === 'escena' ? ESTILOS[estado.estilo].nombre : PLANOS.find(([id]) => id === estado.plano)[1], zoom: 1 / vista.w, fecha: new Date() },
-  };
-  await revelarFoto(foto, c);
-  fotos.unshift(foto);
-  actualizarGaleria(true);
-  if (estabaFijado) { soltarFijado(); abrirVisor(0); }
+  const boton = $('botonDisparar');
+  disparando = true; boton.disabled = true;
+  let c = null, alta = null;
+  try {
+    if (fuente.tipo === 'video') await esperarQuietud();
+    ultimoDisparo = performance.now();
+    const rec = rectFuente(), frontal = estado.frontal, zoom = zoomTotal();
+    const s = tamanoSalida(rec.w, rec.h);
+    c = nuevoLienzo(s.w, s.h);
+    const g = c.getContext('2d', { willReadFrequently: true });
+    if (frontal) { g.translate(c.width, 0); g.scale(-1, 1); }
+    g.drawImage(fuente.el, rec.x, rec.y, rec.w, rec.h, 0, 0, c.width, c.height);
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    const flash = $('flash');
+    flash.classList.remove('on'); void flash.offsetWidth; flash.classList.add('on');
+    const estabaFijado = fijar.fase === 'fijado';
+    const info = { estilo: estado.modo === 'escena' ? ESTILOS[estado.estilo].nombre : PLANOS.find(([id]) => id === estado.plano)[1], zoom, fecha: new Date() };
+    if (fuente.tipo === 'video') {
+      congelar(); // el instante del disparo queda en pantalla mientras llega la foto
+      alta = await fotoEnAlta(rec, frontal, referencia(rec));
+    }
+    disparando = false; boton.disabled = false;
+    descongelar(220);
+    const lienzo = alta || c;
+    const original = await aBlob(lienzo, 0.95);
+    if (!original) throw new Error('no se pudo codificar la foto');
+    const foto = {
+      original, presetId: estado.presetId, ajustes: {}, efectos: efectosDe(presetElegido()), marco: 'ninguno', version: 0, nombre: nombreArchivo(), miniaturas: null,
+      info: { ...info, ancho: lienzo.width, alto: lienzo.height, alta: !!alta },
+    };
+    await revelarFoto(foto, lienzo);
+    fotos.unshift(foto);
+    actualizarGaleria(true);
+    if (estabaFijado) { soltarFijado(); abrirVisor(0); }
+  } catch (e) {
+    console.error(e);
+    $('textoConsejo').textContent = 'No pude guardar la foto'; consejoMostrado = '';
+  } finally {
+    disparando = false; boton.disabled = false;
+    descongelar(220);
+    // Los canvas grandes se sueltan ya (iOS limita la memoria de canvas).
+    for (const x of [c, alta]) if (x) x.width = x.height = 0;
+  }
+}
+
+// Imagen chica en grises de lo que muestra el video: con eso se comprueba que
+// la foto en alta sea la misma escena, con el mismo recorte y sin espejar.
+const lr = document.createElement('canvas');
+const cr = lr.getContext('2d', { willReadFrequently: true });
+function grisDe(fuenteImg, r, espejo, W, H) {
+  if (lr.width !== W || lr.height !== H) { lr.width = W; lr.height = H; }
+  cr.setTransform(1, 0, 0, 1, 0, 0);
+  if (espejo) { cr.translate(W, 0); cr.scale(-1, 1); }
+  cr.drawImage(fuenteImg, r.x, r.y, r.w, r.h, 0, 0, W, H);
+  cr.setTransform(1, 0, 0, 1, 0, 0);
+  return grises(cr.getImageData(0, 0, W, H).data);
+}
+const TAM_REF = 32;
+const tamRef = (r) => [TAM_REF, Math.max(8, Math.round((TAM_REF * r.h) / r.w))];
+const referencia = (rec) => grisDe(fuente.el, rec, false, ...tamRef(rec));
+
+const conPlazo = (p, ms) => Promise.race([p, espera(ms).then(() => null)]);
+
+async function fotoEnAlta(rec, frontal, ref) {
+  const t = pista;
+  if (!t || t.readyState !== 'live' || !('ImageCapture' in window)) return null;
+  let bmp = null;
+  try {
+    if (!capturador || capturador.track !== t) capturador = new ImageCapture(t);
+    // Sin imageWidth/imageHeight: así iOS no reconfigura la cámara.
+    const blob = await conPlazo(capturador.takePhoto(), 1500);
+    if (!blob || t !== pista) return null;
+    bmp = await createImageBitmap(blob, { imageOrientation: 'from-image' }).catch(() => createImageBitmap(blob));
+    const [vw, vh] = dims();
+    const r = recorteFoto(rec, { w: vw, h: vh }, { w: bmp.width, h: bmp.height });
+    if (!r || r.w < rec.w * 0.98) return null; // girada, o no gana resolución
+    // La frontal puede venir espejada respecto del video: se prueban las dos.
+    const [W, H] = tamRef(rec);
+    const versiones = [{ espejo: false, r, gris: grisDe(bmp, r, false, W, H) }];
+    if (frontal) { const m = espejarRect(r, bmp.width); versiones.push({ espejo: true, r: m, gris: grisDe(bmp, m, true, W, H) }); }
+    const v = elegirVersion(ref, versiones);
+    if (!v) { console.warn('La foto en alta no coincide con el video: uso el cuadro del video'); return null; }
+    const s = tamanoSalida(v.r.w, v.r.h);
+    const c = nuevoLienzo(s.w, s.h), g = c.getContext('2d', { willReadFrequently: true });
+    if (frontal !== v.espejo) { g.translate(c.width, 0); g.scale(-1, 1); }
+    g.drawImage(bmp, v.r.x, v.r.y, v.r.w, v.r.h, 0, 0, s.w, s.h);
+    return c;
+  } catch (e) {
+    console.warn('takePhoto no anduvo: uso el cuadro del video', e);
+    return null;
+  } finally { if (bmp && bmp.close) bmp.close(); }
+}
+
+// Antitrepidación: si el teléfono se está moviendo, espera hasta 400 ms a que
+// se quede quieto (si no, dispara igual). Sin sensor, dispara enseguida.
+async function esperarQuietud() {
+  const t0 = performance.now();
+  if (movimiento.giro === null || t0 - movimiento.t > 300) return;
+  const umbral = umbralQuieto(zoomTotal());
+  if (movimiento.giro <= umbral) return;
+  const b = $('botonDisparar');
+  b.classList.add('esperando');
+  try {
+    while (performance.now() - t0 < 400 && movimiento.giro > umbral) await espera(16);
+  } finally { b.classList.remove('esperando'); }
 }
 
 function textoMarco(f) {
@@ -1116,6 +1482,8 @@ function armarControles() {
   modos.innerHTML = MODOS_UI.map(([id, nombre]) => `<button type="button" role="radio" data-modo="${id}">${nombre}</button>`).join('');
   modos.addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
+    // Un escaneo o un cuadro fijado son del modo Escena: se sueltan.
+    if (b.dataset.modo !== 'escena' && fijar.fase !== 'libre') { soltarFijado(); escena.escaneos++; }
     estado.modo = b.dataset.modo; imagenPendiente = true; consejoMostrado = ''; escena.sucio = true;
     if (estado.modo === 'personas') pedirPose();
     guardarPrefs(); pintarControles();
@@ -1127,6 +1495,7 @@ function armarControles() {
     const b = e.target.closest('button'); if (!b) return;
     estado.estilo = b.dataset.estilo; escena.pedirVista = true; escena.dibujada = null; consejoMostrado = '';
     guardarPrefs(); pintarControles();
+    reproponer(); // con un cuadro fijado, el del estilo nuevo
   });
 
   const poses = $('poses');
@@ -1168,9 +1537,24 @@ function armarControles() {
   $('botonDisparar').addEventListener('click', disparar);
   $('botonEscanear').addEventListener('click', escanear);
   $('botonGirar').addEventListener('click', async () => {
+    const g = $('botonGirar');
+    if (g.disabled) return;
+    const antes = estado.frontal;
     estado.frontal = fuente && fuente.tipo === 'video' ? !estado.frontal : false;
-    try { await iniciarCamara(); } catch (e) { $('textoConsejo').textContent = 'No pude cambiar de cámara'; consejoMostrado = ''; }
+    g.disabled = true;
+    try { await iniciarCamara(); } catch (e) {
+      console.error(e);
+      // Si la otra cámara no abre, se vuelve a la que andaba.
+      estado.frontal = antes;
+      $('textoConsejo').textContent = 'No pude cambiar de cámara'; consejoMostrado = '';
+      try { await iniciarCamara(); } catch (e2) { console.error(e2); $('reactivar').hidden = false; }
+    } finally { g.disabled = false; }
   });
+  $('botonLinterna').addEventListener('click', cambiarLinterna);
+  $('reactivar').addEventListener('click', () => {
+    if (pista && pista.readyState === 'live' && !pista.muted) reproducir(fuente.el); else reabrir();
+  });
+  $('visor').addEventListener('close', () => revisarCamara());
   $('botonGaleria').addEventListener('click', () => abrirVisor(0));
   $('visorCerrar').addEventListener('click', () => $('visor').close());
   $('visorBorrar').addEventListener('click', borrarFoto);
@@ -1194,8 +1578,28 @@ function armarControles() {
   $('archivoFoto').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) abrirFoto(f).catch((err) => avisar('No pude abrir la foto: ' + err.message, true)); });
   document.addEventListener('keydown', (e) => {
     if ($('camara').hidden || $('visor').open) return;
-    if (e.code === 'Space' || e.key === 'Enter') { e.preventDefault(); disparar(); }
+    if (e.code !== 'Space' && e.key !== 'Enter') return;
+    // Sobre un botón o un control, la tecla es de ese control (accesibilidad).
+    if (e.target && e.target.closest && e.target.closest('button, input, select, textarea, a, label, [role], [contenteditable]')) return;
+    e.preventDefault();
+    if (!e.repeat) disparar();
   });
+}
+
+// Linterna: solo si la cámara la tiene (getCapabilities().torch).
+function pintarLinterna() {
+  const b = $('botonLinterna');
+  b.hidden = !linterna.hay;
+  b.setAttribute('aria-pressed', String(linterna.prendida));
+}
+async function cambiarLinterna() {
+  if (!pista || !linterna.hay) return;
+  const prender = !linterna.prendida;
+  try {
+    await pista.applyConstraints(restricciones({ torch: prender }));
+    linterna.prendida = prender;
+  } catch (e) { console.warn('No pude usar la linterna', e); }
+  pintarLinterna();
 }
 
 function pintarControles() {
@@ -1278,7 +1682,8 @@ requestAnimationFrame(bucle);
 
 // Acceso para pruebas automáticas y depuración desde la consola.
 window.encuadre = {
-  estado, escena, fotos, disparar, aplicarSugerencia, cargaObjetos, pedirPose, analista, fijar, escanear,
+  estado, escena, fotos, disparar, aplicarSugerencia, cargaObjetos, pedirPose, analista, fijar, escanear, optico, movimiento, linterna, revisarCamara,
+  get pista() { return pista; }, get disparando() { return disparando; },
   get analisis() { return analisis; }, get vista() { return vista; },
   get detectores() { return { objetos: detObjetos, pose: detPose }; },
 };
