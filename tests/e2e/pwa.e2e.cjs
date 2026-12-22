@@ -83,7 +83,7 @@ test('el service worker controla la página y sin internet abre la app, carga la
   assert.equal(await page.title(), 'Encuadre');
   assert.equal(await page.evaluate(() => !!navigator.serviceWorker.controller), true);
 
-  await page.setInputFiles('#archivoFoto', rec.arbol);
+  await page.setInputFiles('#archivoFoto', rec.lago);
   await page.waitForFunction(() => !document.getElementById('camara').hidden && document.querySelector('#vivo img'), null, { timeout: 10000 });
   await page.click('#botonEscanear');
   await page.waitForFunction(() => window.encuadre.fijar.fase === 'fijado', null, { timeout: 15000 });

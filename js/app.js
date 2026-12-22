@@ -459,8 +459,13 @@ async function escanear() {
   try {
     analista.reiniciar(); // cada búsqueda empieza de cero
     escena.objetos = [];
-    // Con plazo: si el detector se cuelga, se sigue solo con la imagen.
-    if (detObjetos) await Promise.race([detectarObjetos(t0), espera(3000)]);
+    // Con plazo: si el detector se cuelga, se sigue solo con la imagen. La
+    // primera detección arma el modelo y tarda más: se le da más margen para
+    // que el primer toque no salga sin objetos.
+    if (detObjetos) {
+      const plazo = escena.detecto ? 3000 : 10000;
+      if (await Promise.race([detectarObjetos(t0).then(() => true), espera(plazo).then(() => false)])) escena.detecto = true;
+    }
     if (!vigente()) return;
     const c = campo();
     const MW = MAPA_ANCHO, MH = Math.round(MAPA_ANCHO / proporcion());
