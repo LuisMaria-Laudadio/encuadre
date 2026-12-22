@@ -12,7 +12,7 @@
 // Al cambiar algo de este archivo, subí VERSION: el navegador instala el nuevo
 // y borra los cachés viejos.
 
-const VERSION = 'v2';
+const VERSION = 'v3';
 const APP = `encuadre-app-${VERSION}`;
 const MODELOS = 'encuadre-modelos-v1'; // no depende de VERSION: no se vuelven a bajar
 
