@@ -89,16 +89,16 @@ def arbol():
     return im
 
 
-def borde():
-    """Sujeto (un faro) pegado al borde izquierdo, el resto vacío. Vertical (3:4),
-    como la vista de la cámara, así el faro queda de verdad cerca del borde."""
-    w, h = ALTO, ANCHO
+def borde(w=ALTO, h=ANCHO, fx=0.09):
+    """Sujeto (un faro rojo y blanco) pegado al borde izquierdo, el resto vacío.
+    Vertical (3:4), como la vista de la cámara, así el faro queda de verdad
+    cerca del borde."""
     im = Image.new('RGB', (w, h))
     d = ImageDraw.Draw(im)
     hz = int(h * 0.62)
     degradado(d, w, 0, hz, (150, 190, 230), (230, 240, 250))
     degradado(d, w, hz, h, (50, 100, 140), (25, 60, 95))
-    fx = int(w * 0.09)
+    fx = int(w * fx)
     d.polygon([(fx - 34, hz + 10), (fx - 20, hz - 230), (fx + 20, hz - 230), (fx + 34, hz + 10)], fill=(240, 240, 235))
     for i in range(3):
         y = hz - 190 + i * 70
@@ -109,7 +109,14 @@ def borde():
     return im
 
 
-FOTOS = {'atardecer.jpg': atardecer, 'lago.jpg': lago, 'arbol.jpg': arbol, 'borde.jpg': borde}
+def borde_apaisado():
+    """El mismo faro, en una foto apaisada (4:3) y al 7 % del borde: el campo
+    3:4 de la cámara recorta los costados y el faro queda afuera. Adentro solo
+    hay cielo y mar: no hay nada que encuadrar."""
+    return borde(ANCHO, ALTO, 0.07)
+
+
+FOTOS = {'atardecer.jpg': atardecer, 'lago.jpg': lago, 'arbol.jpg': arbol, 'borde.jpg': borde, 'borde_apaisado.jpg': borde_apaisado}
 
 
 def video_y4m(ruta, w=320, h=240, fps=15, segundos=2):

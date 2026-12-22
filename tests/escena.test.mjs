@@ -1,7 +1,7 @@
 // Tests del motor de encuadre de escenas con imágenes sintéticas.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mapaSaliencia, reforzarConObjetos, detectarHorizonte, buscarEncuadre, consejoEscena, iou } from '../js/escena.js';
+import { mapaSaliencia, reforzarConObjetos, detectarHorizonte, buscarEncuadre, consejoEscena, iou, costoZoom } from '../js/escena.js';
 
 const W = 60, H = 80; // 3:4, como el mapa chico que arma la app
 
@@ -112,4 +112,41 @@ test('con acelerómetro, manda el sensor y no el horizonte', () => {
   const r = buscarEncuadre({ sal, horizonte });
   const k = consejoEscena({ resultado: r, sugerido: r.mejor, vista: { x: 0, y: 0, w: 1, h: 1 }, horizonte, nivel: 0.5 });
   assert.doesNotMatch(k.texto, /Enderezá/);
+});
+
+test('escena vacía (cielo y mar, sin nada): no inventa un sujeto ni hace zoom', () => {
+  const px = imagen({ horizonte: { y: 0.62, angulo: 0 } });
+  const sal = mapaSaliencia(px, W, H);
+  assert.ok(sal.confianza < 0.15, `confianza ${sal.confianza}`);
+  const horizonte = detectarHorizonte(px, W, H);
+  const r = buscarEncuadre({ sal, horizonte, zoomMax: 2 });
+  assert.equal(r.sujeto, null);
+  assert.ok(r.actual.total <= 25, `puntaje de un cuadro vacío: ${r.actual.total}`);
+  const k = consejoEscena({ resultado: r, sugerido: r.mejor, vista: { x: 0, y: 0, w: 1, h: 1 }, horizonte });
+  assert.equal(k.mostrarSugerencia, false);
+  assert.equal(k.listo, false);
+  assert.equal(k.aviso, 'sinSujeto');
+  assert.match(k.texto, /No veo un sujeto claro/);
+});
+
+test('con algo que sobresale de su franja sí hay sujeto', () => {
+  const px = imagen({ horizonte: { y: 0.62, angulo: 0 }, rects: [{ x: 0.7, y: 0.45, w: 0.08, h: 0.17, c: [40, 60, 30] }] });
+  const sal = mapaSaliencia(px, W, H);
+  assert.ok(sal.confianza > 0.5, `confianza ${sal.confianza}`);
+  assert.ok(buscarEncuadre({ sal, horizonte: detectarHorizonte(px, W, H) }).sujeto);
+});
+
+test('el zoom cuesta más cuando la foto va a quedar chica', () => {
+  assert.equal(costoZoom(1, 540), 1);
+  assert.ok(costoZoom(2, 540) < costoZoom(2, 3000), 'con poca definición el ×2 cuesta más');
+  assert.ok(costoZoom(2, 540) <= 0.55);
+});
+
+test('los avisos del motor se marcan (la app los muestra en vez de "Listo")', () => {
+  const px = imagen({ horizonte: { y: 0.4, angulo: 6 } });
+  const sal = mapaSaliencia(px, W, H);
+  const horizonte = detectarHorizonte(px, W, H);
+  const r = buscarEncuadre({ sal, horizonte });
+  const k = consejoEscena({ resultado: r, sugerido: r.mejor, vista: { x: 0, y: 0, w: 1, h: 1 }, horizonte });
+  assert.equal(k.aviso, 'torcido');
 });

@@ -73,7 +73,7 @@ async function servir() {
 
 // Paisajes sintéticos y el video de la cámara falsa; se generan si faltan.
 function recursos() {
-  const nombres = ['atardecer.jpg', 'lago.jpg', 'arbol.jpg', 'borde.jpg', 'paneo.y4m'];
+  const nombres = ['atardecer.jpg', 'lago.jpg', 'arbol.jpg', 'borde.jpg', 'borde_apaisado.jpg', 'paneo.y4m'];
   if (!nombres.every((n) => fs.existsSync(path.join(RECURSOS, n)))) {
     execFileSync('python3', [path.join(__dirname, 'recursos', 'generar.py'), RECURSOS], { stdio: 'pipe' });
   }
