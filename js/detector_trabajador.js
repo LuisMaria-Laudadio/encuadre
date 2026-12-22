@@ -4,14 +4,39 @@
 /* global Vision */
 let detector = null;
 
+// Baja un archivo avisando el progreso: la página mide el plazo desde el
+// último aviso, así una conexión lenta (3G) no lo vence mientras baja.
+let ultimoAviso = 0;
+async function bajar(url, tipo) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`No pude bajar ${url}: ${r.status}`);
+  if (!r.body || !r.body.getReader) return r.blob();
+  const lector = r.body.getReader(), partes = [];
+  for (;;) {
+    const { done, value } = await lector.read();
+    if (done) break;
+    partes.push(value);
+    const ahora = Date.now();
+    if (ahora - ultimoAviso > 500) { ultimoAviso = ahora; self.postMessage({ tipo: 'progreso' }); }
+  }
+  return new Blob(partes, { type: tipo });
+}
+
 async function cargar({ raiz, modelo }) {
   importScripts(raiz + 'vision_bundle.js');
   const archivos = await Vision.FilesetResolver.forVisionTasks(raiz + 'wasm');
+  // El wasm (14,6 MB) y el modelo se bajan acá, con avisos de progreso; MediaPipe los toma ya bajados.
+  try {
+    archivos.wasmBinaryPath = URL.createObjectURL(await bajar(archivos.wasmBinaryPath, 'application/wasm'));
+  } catch (e) { /* que lo baje MediaPipe, como siempre */ }
+  self.postMessage({ tipo: 'progreso' });
+  const buffer = new Uint8Array(await (await bajar(modelo, 'application/octet-stream')).arrayBuffer());
+  self.postMessage({ tipo: 'progreso' });
   let ultimoError;
   for (const delegate of ['GPU', 'CPU']) {
     try {
       detector = await Vision.ObjectDetector.createFromOptions(archivos, {
-        baseOptions: { modelAssetPath: modelo, delegate }, runningMode: 'VIDEO', scoreThreshold: 0.3, maxResults: 8,
+        baseOptions: { modelAssetBuffer: buffer, delegate }, runningMode: 'VIDEO', scoreThreshold: 0.3, maxResults: 8,
       });
       return delegate;
     } catch (e) { ultimoError = e; }

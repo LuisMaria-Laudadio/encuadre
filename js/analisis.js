@@ -38,7 +38,8 @@ export function crearAnalizador() {
   }
 
   // rgba ausente = solo cambió la vista o el estilo: se reusa el último análisis.
-  function analizar({ rgba = null, w, h, objetos = [], vista = { x: 0, y: 0, w: 1, h: 1 }, zoomMax = 2, estilo = 'recomendado', nivel = null, suavizar = true, refinar = null, afuera = 0.25 }) {
+  // anchoCampo: ancho del campo en píxeles de la cámara (el zoom cuesta más si la foto va a quedar chica).
+  function analizar({ rgba = null, w, h, objetos = [], vista = { x: 0, y: 0, w: 1, h: 1 }, zoomMax = 2, estilo = 'recomendado', nivel = null, suavizar = true, refinar = null, afuera = 0.25, anchoCampo }) {
     const t0 = Date.now();
     // Solo reacomodar un cuadro de tamaño fijo (lo eligió el usuario).
     if (refinar) {
@@ -50,7 +51,7 @@ export function crearAnalizador() {
     if (rgba) {
       const sal = reforzarConObjetos(mapaSaliencia(rgba, w, h), objetos);
       seguirHorizonte(detectarHorizonte(rgba, w, h), suavizar);
-      ultimo = { sal, res: buscarEstilos({ sal, objetos, horizonte, vista, zoomMax, afuera }), rgba: new Uint8ClampedArray(rgba), w, h };
+      ultimo = { sal, res: buscarEstilos({ sal, objetos, horizonte, vista, zoomMax, afuera, anchoCampo }), rgba: new Uint8ClampedArray(rgba), w, h };
     } else if (!ultimo) return null;
     const { sal, res } = ultimo;
     if (!rgba) res.actual = { caja: vista, ...puntuar(vista, res.datos, ESTILOS.recomendado) };
@@ -68,7 +69,7 @@ export function crearAnalizador() {
     if (!sugerido && id !== 'recomendado') {
       consejo = {
         texto: e.requiere === 'horizonte' ? `${e.nombre} necesita un horizonte a la vista` : `${e.nombre} no encaja con esta escena: probá otro estilo`,
-        listo: false, puntaje: res.actual.total, mostrarSugerencia: false,
+        listo: false, puntaje: res.actual.total, mostrarSugerencia: false, aviso: 'estilo',
       };
     } else {
       consejo = consejoEscena({ resultado: res, sugerido, vista, horizonte, nivel, brillo: sal.brillo, estilo: id });

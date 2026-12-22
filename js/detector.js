@@ -77,23 +77,36 @@ async function detectorEnWorker() {
   const modelo = await rutaModelo('objetos', local);
   const w = new Worker(new URL('./detector_trabajador.js', import.meta.url));
   const delegado = await new Promise((ok, mal) => {
-    const plazo = setTimeout(() => mal(new Error('el worker no respondió')), 30000);
+    // El plazo cuenta desde el último aviso de progreso: con 3G el wasm tarda
+    // en bajar, pero mientras siga bajando no se da por perdido.
+    let plazo;
+    const armar = () => { clearTimeout(plazo); plazo = setTimeout(() => mal(new Error('el worker no respondió')), 30000); };
+    armar();
     w.onmessage = (e) => {
-      if (e.data.tipo === 'listo') { clearTimeout(plazo); ok(e.data.delegado); }
+      if (e.data.tipo === 'progreso') armar();
+      else if (e.data.tipo === 'listo') { clearTimeout(plazo); ok(e.data.delegado); }
       else if (e.data.tipo === 'error') { clearTimeout(plazo); mal(new Error(e.data.error)); }
     };
     w.onerror = (e) => { clearTimeout(plazo); mal(new Error(e.message || 'error en el worker')); };
     w.postMessage({ tipo: 'cargar', raiz, modelo });
   }).catch((e) => { w.terminate(); throw e; });
   const esperas = new Map();
-  let n = 0, ts = 0;
+  let n = 0, ts = 0, caido = false;
   w.onmessage = (e) => {
     const p = esperas.get(e.data.id);
     if (p) { esperas.delete(e.data.id); p(e.data.detecciones || []); }
   };
+  // Si el worker muere (memoria, contexto WebGL perdido), se sigue sin objetos.
+  w.onerror = (e) => {
+    console.warn('El detector de objetos dejó de responder:', e.message);
+    caido = true;
+    for (const p of esperas.values()) p([]);
+    esperas.clear();
+  };
   return {
     delegado, enWorker: true,
     detectar(imagen) {
+      if (caido) return Promise.resolve([]);
       const id = ++n;
       ts = Math.max(performance.now(), ts + 1);
       return new Promise((ok) => {

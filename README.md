@@ -70,6 +70,16 @@ npm test
 
 Prueban la lógica pura con escenas sintéticas: zoom y tercios para un objeto chico, no cortar animales, no tocar lo que ya está bien, detección del horizonte y su inclinación, cada estilo (cielo, tierra, minimalista, simétrico, detalle), el filtro sugerido, el analizador del Worker, el seguimiento de movimiento, la descripción del sujeto y el consejo de cerrar más, los ajustes y efectos del editor (calidez, brillo, saturación, grano), cada consejo del coach de personas, poses y presets, y que el modo offline guarde todos los archivos de la app.
 
+### Pruebas de punta a punta (navegador)
+
+```bash
+npm run e2e
+```
+
+Abren la app en Chromium con Playwright (usa el que esté instalado globalmente: `npm i -g playwright && npx playwright install chromium`) y el runner de Node (`node --test`). Cada archivo de `tests/e2e/` levanta su propio servidor del repo (desde el puerto 8103, o `E2E_PUERTO`) y lo cierra al terminar. Los paisajes de prueba y el video de la cámara falsa (`.y4m`) los genera `tests/e2e/recursos/generar.py` (Python + Pillow) en `tests/e2e/recursos/generados/`, que git ignora. Tarda unos 20 s.
+
+Cubren: que la IA no corre hasta tocar ✦ (con foto y con cámara), ✦ → fijado con zoom en cuatro paisajes (incluido un sujeto pegado al borde), ✦/✕ con la cámara falsa, sacar la foto → visor y el editor (looks, ajustes con vista previa, efectos, marcos, restablecer), la PWA (manifiesto, service worker, recarga sin internet con IA y ✦, actualización al publicar) y la ayuda para instalar en iPhone. Ninguna admite errores en la consola.
+
 ## Límites conocidos del prototipo
 
 - El zoom es digital (recorta la imagen de la cámara): a 2× o 3× pierde definición. Una app nativa usaría el teleobjetivo del iPhone.
