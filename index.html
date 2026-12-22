@@ -26,6 +26,7 @@
     <label class="boton-secundario" for="archivoFoto">Probar con una foto
       <input id="archivoFoto" type="file" accept="image/*" hidden>
     </label>
+    <button id="inicioFotos" class="boton-terciario" type="button" hidden>Ver tus fotos</button>
     <p id="estadoCarga" class="estado-carga" role="status">Preparando…</p>
     <button id="botonInstalar" class="instalar" type="button" hidden>Instalar la app</button>
     <p id="ayudaInstalar" class="ayuda-instalar" hidden>Para tenerla como app: tocá Compartir
@@ -98,7 +99,7 @@
     <button id="visorGuardar" class="texto fuerte" type="button">Guardar</button>
   </div>
   <div class="visor-foto">
-    <img id="visorImagen" alt="Foto sacada">
+    <img id="visorImagen" alt="Foto sacada" draggable="false">
     <canvas id="visorLienzo" hidden></canvas>
   </div>
   <p class="visor-look" id="visorLookNombre"></p>
@@ -117,8 +118,16 @@
     <button type="button" role="tab" data-pestana="marcos">Marcos</button>
   </div>
   <div class="visor-tira" id="visorTira"></div>
+  <div class="visor-pendientes" id="visorPendientes" hidden>
+    <span id="visorPendientesTexto"></span>
+    <button id="visorGuardarTodas" class="texto fuerte" type="button">Guardar todas</button>
+  </div>
   <div class="visor-acciones">
     <button id="visorBorrar" class="texto peligro" type="button">Borrar</button>
+    <button id="visorDeshacer" class="texto deshacer" type="button" aria-label="Deshacer el último cambio" disabled>
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M9 7 4.5 11.5 9 16M5 11.5h9.5a5 5 0 0 1 0 10H12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      Deshacer
+    </button>
     <button id="visorRestablecer" class="texto" type="button">Restablecer</button>
   </div>
   <p class="visor-nota" id="visorNota"></p>
