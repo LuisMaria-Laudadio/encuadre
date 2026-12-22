@@ -34,7 +34,10 @@ export const AJUSTES = [
   { id: 'contraste', nombre: 'Contraste', filtro: (v) => ['contrast', 1 + v / 250] },
   { id: 'saturacion', nombre: 'Saturación', filtro: (v) => ['saturate', 1 + v / 100] },
   { id: 'calidez', nombre: 'Calidez', filtro: (v) => ['calidez', v / 100] },
+  // Enderezar no es de color: rota y recorta (ver enderezar). Va en grados.
+  { id: 'enderezar', nombre: 'Enderezar', geometria: true },
 ];
+export const ENDEREZAR_MAX = 10; // grados, para cada lado
 // Efectos de 0 a 100 (la fecha es sí o no). Cada look trae los suyos.
 export const EFECTOS = [
   { id: 'grano', nombre: 'Grano', max: 0.2 },
@@ -55,7 +58,7 @@ export function efectosDe(preset) {
 // Look + ajustes + efectos en un solo "preset" para revelar.
 export function componer(preset, ajustes = {}, efectos = null) {
   const e = efectos || efectosDe(preset);
-  const extra = AJUSTES.filter((a) => ajustes[a.id]).map((a) => a.filtro(ajustes[a.id]));
+  const extra = AJUSTES.filter((a) => a.filtro && ajustes[a.id]).map((a) => a.filtro(ajustes[a.id]));
   return { ...preset, filtros: [...preset.filtros, ...extra], grano: (e.grano / 100) * 0.2, vineta: (e.vineta / 100) * 0.6, fecha: e.fecha };
 }
 
@@ -118,10 +121,16 @@ export function pasosDe(preset) {
 }
 
 // Revela la foto: color, viñeta, grano y fecha estilo cámara de rollo.
-// El bucle va sin arrays por pixel: corre en vivo mientras se mueve un ajuste.
 export function revelar(ctx, w, h, preset, fecha = new Date()) {
   const img = ctx.getImageData(0, 0, w, h);
-  const d = img.data;
+  revelarPixeles(img.data, w, h, preset);
+  ctx.putImageData(img, 0, 0);
+  if (preset.fecha) dibujarFecha(ctx, w, h, fecha);
+}
+
+// Solo la cuenta sobre los pixeles RGBA (sin canvas): corre igual en un worker.
+// El bucle va sin arrays por pixel: corre en vivo mientras se mueve un ajuste.
+export function revelarPixeles(d, w, h, preset) {
   const pasos = pasosDe(preset);
   const n = pasos.length;
   const M = new Float32Array(n * 10);
@@ -152,8 +161,6 @@ export function revelar(ctx, w, h, preset, fecha = new Date()) {
       d[i] = r * 255; d[i + 1] = g * 255; d[i + 2] = b * 255; // Uint8Clamped recorta solo
     }
   }
-  ctx.putImageData(img, 0, 0);
-  if (preset.fecha) dibujarFecha(ctx, w, h, fecha);
 }
 
 export function textoFecha(f) {
@@ -161,7 +168,7 @@ export function textoFecha(f) {
   return `${f.getDate()} ${String(f.getMonth() + 1).padStart(2, '0')} ${yy}`;
 }
 
-function dibujarFecha(ctx, w, h, f) {
+export function dibujarFecha(ctx, w, h, f) {
   const t = Math.round(Math.min(w, h) * 0.04);
   ctx.save();
   ctx.font = `600 ${t}px "Courier New", ui-monospace, monospace`;
@@ -216,4 +223,91 @@ export function enmarcar(src, datos, crear, estilo = 'papel') {
   g.textAlign = 'right';
   g.fillText(datos, w + borde, base);
   return c;
+}
+
+// ---------- Enderezar ----------
+// `grados` es la rotación que se le aplica a la foto (positivo: en el sentido
+// del reloj, como ctx.rotate). El nivel de la cámara (estado.nivel) dibuja el
+// horizonte girado -nivel, así que para dejarlo derecho se rota +nivel.
+//
+// Rotar deja triángulos vacíos en las esquinas: se recorta el rectángulo más
+// grande con la misma proporción que entra entero en la foto girada. Para una
+// foto w×h y un recorte s·w × s·h, la esquina (s·w/2, s·h/2) girada tiene que
+// caer adentro: s·(w·cos + h·sin) ≤ w y s·(w·sin + h·cos) ≤ h.
+export function recorteEnderezado(w, h, grados) {
+  const t = (Math.abs(grados) * Math.PI) / 180, c = Math.cos(t), s = Math.sin(t);
+  const escala = Math.min(1, w / (w * c + h * s), h / (w * s + h * c));
+  return { escala, w: Math.max(1, Math.floor(w * escala)), h: Math.max(1, Math.floor(h * escala)) };
+}
+
+// Devuelve un canvas nuevo con la foto girada y recortada (o la misma si no hay giro).
+export function enderezar(src, grados, crear) {
+  if (!grados) return src;
+  const r = recorteEnderezado(src.width, src.height, grados);
+  const c = crear(r.w, r.h), g = c.getContext('2d');
+  g.imageSmoothingQuality = 'high';
+  g.translate(r.w / 2, r.h / 2);
+  g.rotate((grados * Math.PI) / 180);
+  g.drawImage(src, -src.width / 2, -src.height / 2);
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  return c;
+}
+
+// ---------- Tamaños ----------
+// iOS no crea canvas de más de 16.777.216 px (y la memoria de canvas es
+// limitada): todo lo que se revela pasa por acá. `factor` deja lugar al marco.
+export const AREA_MAX = 16777216;
+export function medidaRevelado(w, h, ladoMax = Infinity, factor = 1) {
+  let k = Math.min(1, ladoMax / Math.max(w, h));
+  const area = w * h * k * k * factor;
+  if (area > AREA_MAX) k *= Math.sqrt(AREA_MAX / area);
+  return { w: Math.max(1, Math.floor(w * k)), h: Math.max(1, Math.floor(h * k)) };
+}
+
+// ---------- Look Auto ----------
+// Como la "varita" de Fotos: mira el histograma y los colores y propone
+// ajustes suaves. Nunca va a fondo: corrige a medias y con topes chicos.
+
+// Estadísticas de una imagen RGBA (Uint8ClampedArray). `paso` saltea pixeles.
+export function estadisticas(d, paso = 1) {
+  const hist = new Uint32Array(256);
+  let n = 0, suma = 0, sat = 0, cal = 0;
+  for (let i = 0; i < d.length; i += 4 * paso) {
+    const r = d[i], g = d[i + 1], b = d[i + 2];
+    const y = Math.round(0.2126 * r + 0.7152 * g + 0.0722 * b);
+    hist[y]++; suma += y; n++;
+    sat += Math.max(r, g, b) - Math.min(r, g, b);
+    cal += r - b;
+  }
+  if (!n) return { media: 0.5, p02: 0, p98: 1, saturacion: 0, calidez: 0, n: 0 };
+  const percentil = (q) => { let acum = 0; for (let k = 0; k < 256; k++) { acum += hist[k]; if (acum >= q * n) return k / 255; } return 1; };
+  return { media: suma / n / 255, p02: percentil(0.02), p98: percentil(0.98), saturacion: sat / n / 255, calidez: cal / n / 255, n };
+}
+
+export function lookAuto(e) {
+  const lim = (x, a, b) => Math.round(Math.min(b, Math.max(a, x))) || 0;
+  // Brillo: lleva la media hacia la franja 0,41–0,51, con la mitad de la fuerza.
+  const objetivo = Math.min(0.51, Math.max(0.41, e.media));
+  const brillo = e.media > 0.02 ? lim((objetivo / e.media - 1) * 250 * 0.6, -20, 35) : 0;
+  // Contraste: si el histograma no ocupa todo el rango, se estira un poco.
+  // Solo con exposición media: en una foto oscura (o clara) estirar alrededor
+  // del gris medio deshace lo que corrige el brillo.
+  const rango = Math.max(0.05, e.p98 - e.p02);
+  const contraste = rango < 0.85 && e.media > 0.3 && e.media < 0.65 ? lim((0.9 / rango - 1) * 250 * 0.35, 0, 30) : 0;
+  // Color: más saturación si está apagada (pero una foto gris queda gris).
+  let saturacion = 0;
+  if (e.saturacion >= 0.03 && e.saturacion < 0.28) saturacion = lim((0.28 / e.saturacion - 1) * 40, 0, 25);
+  else if (e.saturacion > 0.45) saturacion = lim(-(e.saturacion / 0.45 - 1) * 40, -15, 0);
+  // Calidez: saca el tinte azul; un atardecer queda cálido, apenas se templa.
+  let calidez = 0;
+  if (e.saturacion >= 0.03) {
+    if (e.calidez < -0.04) calidez = lim((-0.04 - e.calidez) * 300, 0, 20);
+    else if (e.calidez > 0.2) calidez = lim(-(e.calidez - 0.2) * 150, -10, 0);
+  }
+  return { brillo, contraste, saturacion, calidez };
+}
+
+// El look Auto de una foto, armado con los mismos filtros que los ajustes.
+export function presetAuto(auto = {}) {
+  return { id: 'auto', nombre: 'Auto', filtros: componer({ filtros: [] }, auto, { grano: 0, vineta: 0, fecha: false }).filtros, vineta: 0, grano: 0 };
 }
