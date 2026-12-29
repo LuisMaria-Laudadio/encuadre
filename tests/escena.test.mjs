@@ -53,7 +53,9 @@ test('no corta a un animal por la mitad', () => {
 });
 
 test('un sujeto ya bien encuadrado: no propone cambios', () => {
-  const obj = { x: 0.22, y: 0.2, w: 0.26, h: 0.28 }; // punto fuerte cerca de (1/3, 1/3)
+  // Punto fuerte cerca de (1/3, 1/3) y con el lado mayor en la mitad del cuadro
+  // (un objeto más chico ahora pide cerrar: el lado mayor va del 45 al 65 %).
+  const obj = { x: 0.13, y: 0.1, w: 0.4, h: 0.48 };
   const sal = mapaSaliencia(imagen({ rects: [{ ...obj, c: [30, 60, 200] }] }), W, H);
   const objetos = [{ ...obj, score: 0.9, categoria: 'vase' }];
   reforzarConObjetos(sal, objetos);

@@ -103,6 +103,8 @@ export function crearAnalizador() {
       // El sujeto elegido (objeto o mancha) y su nombre, para marcarlo en la vista.
       sujeto: sujeto ? { caja: sujeto.caja, nombre: sujeto.nombre } : null,
       descripcion: describir(ultimo.rgba, ultimo.w, ultimo.h, { sujeto, horizonte, estilo: id, cuadro: conCuadro ? sugerido.caja : vista }),
+      // Tipo de escena: 'persona', 'objeto' o 'paisaje' (cambia cómo se encuadra).
+      tipo: res.datos.tipo || 'paisaje',
       horizonte, estilo: id, sugerido: simple(sugerido), estilos, disponibles: res.disponibles, consejo,
       preset: sugerirPreset(sal.color), brillo: sal.brillo, vista, ms: Date.now() - t0,
     };

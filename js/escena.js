@@ -463,6 +463,8 @@ function sujetoPorSaliencia(sal) {
 
 // Puntos fuertes de la composición: [u, v, peso].
 const PUNTOS_OBJETO = [[1 / 3, 1 / 3, 1], [2 / 3, 1 / 3, 1], [1 / 3, 2 / 3, 1], [2 / 3, 2 / 3, 1], [0.5, 0.5, 0.88]];
+// Retrato: los ojos sobre la línea del tercio de arriba (centrado o a un costado).
+const PUNTOS_PERSONA = [[0.5, 1 / 3, 1], [1 / 3, 1 / 3, 0.97], [2 / 3, 1 / 3, 0.97]];
 const PUNTOS_VIVO = [[1 / 3, 1 / 3, 1], [2 / 3, 1 / 3, 1], [0.5, 1 / 3, 0.97], [0.5, 0.45, 0.85]];
 const PUNTOS_TERCIOS = [[1 / 3, 1 / 3, 1], [2 / 3, 1 / 3, 1], [1 / 3, 2 / 3, 1], [2 / 3, 2 / 3, 1]];
 const PUNTOS_CENTRO = [[0.5, 0.5, 1], [0.5, 1 / 3, 0.95], [0.5, 2 / 3, 0.9]];
@@ -501,8 +503,6 @@ export function prepararDatos({ sal, objetos = [], horizonte = null, anchoCampo 
   const interior = deAdentro.some((o) => o.score >= 0.45) || deAdentro.length >= 2;
   const detectados = prepararObjetos(objetos, fig, interior);
   const confianza = sal.confianza ?? 1;
-  // Sin un objeto reconocido con seguridad, el sujeto sale de la imagen: la
-  // mancha más clara que se despega del fondo (y las demás, para no cortarlas).
   // Candidatos: lo que reconoce el detector y las manchas que se despegan
   // del fondo (que no sean algo ya detectado). Lo reconocido pesa un poco
   // más: el detector dice qué es, la mancha solo que llama la atención.
@@ -513,14 +513,32 @@ export function prepararDatos({ sal, objetos = [], horizonte = null, anchoCampo 
     const max = todos.length ? todos[0].imp : 0;
     objs = todos.filter((o) => !o.mancha || o.imp >= 0.3 * max).slice(0, 10);
   }
-  return {
+  const datos = {
     int: integral(sal), intDet: integral({ mapa: sal.detalle, w: sal.w, h: sal.h }),
     luma: sal.luma, w: sal.w, h: sal.h, objetos: objs, anchoCampo, zoomMax,
     interior,
     sujetoSal: objs.length || confianza < CONFIANZA_MINIMA ? null : sujetoPorSaliencia(sal), horizonte,
     confianza: detectados.length ? 1 : confianza,
   };
+  datos.tipo = tipoEscena(datos);
+  return datos;
 }
+
+// Qué clase de foto es, para encuadrarla distinto:
+//   persona: alguien detectado con confianza y de un tamaño de retrato (una
+//     figura chiquita en un paisaje grande sigue siendo paisaje).
+//   objeto: una cosa concreta (detectada o una mancha compacta), sobre todo adentro.
+//   paisaje: horizonte y nada de adentro, o nada concreto.
+export function tipoEscena(datos) {
+  const p = datos.objetos[0];
+  if (p && p.categoria === 'person' && p.score >= 0.5 && (p.h >= 0.3 || area(p) >= 0.05)) return 'persona';
+  if (!p) return 'paisaje';
+  if (datos.horizonte && !datos.interior) return 'paisaje';
+  return 'objeto';
+}
+
+// Sujeto confiable: lo reconoce el detector con confianza, o es una mancha clara adentro.
+const confiable = (p, datos) => !!p && ((!p.mancha && p.score >= (datos.interior ? 0.4 : 0.55)) || (p.mancha && datos.interior));
 
 // Cuánto cuesta el zoom: poco si sobra definición, mucho si la foto va a
 // quedar chica. Un ×2 sobre un campo de 1080 px da una foto de 540 px.
@@ -579,17 +597,26 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
     let px = 0, py = 0, s = 0;
     for (const o of miembros) {
       px += o.imp * (o.x + o.w / 2);
-      py += o.imp * (o.vivo ? o.y + 0.22 * o.h : o.y + o.h / 2);
+      // Personas: los ojos (cerca de la parte de arriba de la caja); otros animales: la cabeza.
+      py += o.imp * (o.categoria === 'person' ? o.y + 0.1 * o.h : o.vivo ? o.y + 0.22 * o.h : o.y + o.h / 2);
       s += o.imp;
     }
     grupo = { caja, punto: [px / s, py / s], vivo: miembros.some((o) => o.vivo), miembros };
     // El sujeto principal tiene que entrar; si no, todo lo demás pierde valor.
-    partes.sujeto = fr(principal);
+    // A una persona grande se la puede cortar abajo: alcanza con la cabeza y
+    // buena parte del cuerpo (retrato).
+    if (datos.tipo === 'persona' && principal.categoria === 'person') {
+      const cabeza = { x: principal.x, y: principal.y, w: principal.w, h: 0.3 * principal.h };
+      const visible = Math.max(0, Math.min(c.y + c.h, principal.y + principal.h) - Math.max(c.y, principal.y)) / principal.h;
+      partes.sujeto = Math.min(fr(principal) + 0.6, fr(cabeza) * limitar(visible / 0.45));
+    } else partes.sujeto = fr(principal);
     // Cortar a alguien por la mitad es lo peor; cortar un objeto, un poco menos.
     let peor = 0;
     for (const o of objetos) {
       const f = fr(o);
-      if (f > 0.06 && f < 0.93) peor = Math.max(peor, (o.vivo ? (dudoso(o) ? 0.6 : 1) : o.mancha ? 0.25 : 0.6) * Math.min(1, o.imp / principal.imp + 0.3));
+      // Cerrando sobre un objeto, cortar el fondo (una silla, la ventana) importa poco.
+      const fondo = datos.tipo === 'objeto' && o !== principal && !(o.vivo && !dudoso(o)) ? 0.4 : 1;
+      if (f > 0.06 && f < 0.93) peor = Math.max(peor, fondo * (o.vivo ? (dudoso(o) ? 0.6 : 1) : o.mancha ? 0.25 : 0.6) * Math.min(1, o.imp / principal.imp + 0.3));
     }
     partes.cortes = 1 - peor;
   } else if (sujetoSal) {
@@ -614,12 +641,22 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
   // Un sujeto que ni con todo el zoom llega al tamaño pedido (una taza en la
   // mesa): lo mejor que se puede es acercarlo lo más posible.
   const zm = datos.zoomMax || 3;
-  const [qMin, qMax] = [Math.min(estilo.q[0], Math.max(1e-4, 0.95 * area(grupo.caja) * zm * zm)), estilo.q[1]];
-  partes.tamano = q < qMin ? q / qMin : q <= qMax ? 1 : Math.max(0, 1 - (q - qMax) / 0.45);
+  const tipo = datos.tipo || 'objeto';
+  if (estilo === ESTILOS.recomendado && tipo !== 'paisaje' && grupo.miembros) {
+    // Cerrado sobre el sujeto: su lado mayor ocupa una buena parte del cuadro
+    // (objeto: 45 a 65 %; persona: 55 a 80 %, con aire sobre la cabeza).
+    const lado = Math.max(grupo.caja.w, grupo.caja.h) / c.w;
+    const [l0, l1] = tipo === 'persona' ? [0.55, 0.8] : [0.45, 0.65];
+    const lMin = Math.min(l0, 0.97 * Math.max(grupo.caja.w, grupo.caja.h) * zm);
+    partes.tamano = lado < lMin ? (lado / lMin) ** 1.5 : lado <= l1 ? 1 : Math.max(0, 1 - (lado - l1) / 0.3);
+  } else {
+    const [qMin, qMax] = [Math.min(estilo.q[0], Math.max(1e-4, 0.95 * area(grupo.caja) * zm * zm)), estilo.q[1]];
+    partes.tamano = q < qMin ? q / qMin : q <= qMax ? 1 : Math.max(0, 1 - (q - qMax) / 0.45);
+  }
 
   // Ubicación del punto fuerte (cara o centro) en un punto fuerte del estilo.
   const u = (grupo.punto[0] - c.x) / c.w, v = (grupo.punto[1] - c.y) / c.h;
-  const puntos = estilo.puntos || (grupo.vivo ? PUNTOS_VIVO : PUNTOS_OBJETO);
+  const puntos = estilo.puntos || (datos.tipo === 'persona' ? PUNTOS_PERSONA : grupo.vivo ? PUNTOS_VIVO : PUNTOS_OBJETO);
   if (u < 0 || u > 1 || v < 0 || v > 1) partes.ubicacion = 0;
   else {
     let m = 0;
@@ -663,20 +700,40 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
   // sujeto chico (que a 1× ni llega al tamaño pedido) se acepta más: sin
   // zoom esa foto no tiene sujeto.
   // En un paisaje (horizonte y nada de adentro) el zoom se mantiene moderado.
+  // Con un sujeto confiable (persona u objeto) el zoom cuesta poco: la foto
+  // sale de takePhoto (~12 MP) y un ×2,5 sigue teniendo buena definición.
   const chico = area(grupo.caja) < estilo.q[0] && (datos.interior || !horizonte);
-  partes.zoom = 1 - (chico ? 0.55 : 1) * (1 - costoZoom(1 / c.w, datos.anchoCampo));
+  const firme = datos.tipo !== 'paisaje' && confiable(principal || grupo, datos);
+  partes.zoom = 1 - (firme ? 0.3 : chico ? 0.55 : 1) * (1 - costoZoom(1 / c.w, datos.anchoCampo));
+
+  // Persona más grande que el cuadro: si se corta, que no sea en el cuello,
+  // los codos o las rodillas (proporciones de alguien parado).
+  if (datos.tipo === 'persona' && principal && principal.categoria === 'person') {
+    const pb = principal, abajo = c.y + c.h;
+    if (abajo < pb.y + pb.h - 0.01 && abajo > pb.y) {
+      const t = (abajo - pb.y) / pb.h;
+      let m = 0;
+      for (const j of [0.17, 0.42, 0.72]) m = Math.max(m, gauss(t - j, 0.035));
+      partes.cortes = Math.min(partes.cortes ?? 1, 1 - 0.8 * m);
+    }
+    // Aire sobre la cabeza.
+    if (pb.y - c.y < 0.04 * c.h) partes.aire = Math.min(partes.aire ?? 1, 0.2);
+  }
 
   // Aire: que el sujeto no quede pegado al borde del cuadro (ni con la
   // cabeza cortada por un pelito). En Detalle se recorta a propósito.
   if (estilo.extra !== 'textura') {
     const g = grupo.caja;
-    const m = Math.min(g.x - c.x, g.y - c.y, c.x + c.w - g.x - g.w, c.y + c.h - g.y - g.h) / c.w;
-    partes.aire = m >= 0 ? limitar(0.3 + 0.7 * m / 0.06) : 0;
+    // A una persona se la puede cortar abajo (retrato): ahí no se pide aire.
+    const abajo = datos.tipo === 'persona' ? Infinity : c.y + c.h - g.y - g.h;
+    const m = Math.min(g.x - c.x, g.y - c.y, c.x + c.w - g.x - g.w, abajo) / c.w;
+    partes.aire = Math.min(partes.aire ?? 1, m >= 0 ? limitar(0.3 + 0.7 * m / 0.06) : 0);
   }
 
   let suma = 0, pesos = 0;
   for (const [k, val] of Object.entries(partes)) {
-    const p = estilo.pesos[k] ?? PESOS[k] ?? 0;
+    // Persona u objeto: cerrar bien sobre el sujeto pesa más que en un paisaje.
+    const p = k === 'tamano' && estilo === ESTILOS.recomendado && datos.tipo && datos.tipo !== 'paisaje' ? 3.2 : estilo.pesos[k] ?? PESOS[k] ?? 0;
     suma += p * val; pesos += p;
   }
   // Un sujeto cortado o mal ubicado arrastra todo el puntaje (no se compensa
@@ -778,6 +835,7 @@ export function elegirPrincipal(datos, { zoomMax = 2, afuera = 0.25, cuantos = 3
 export function buscarEstilos({ sal, objetos = [], horizonte = null, vista = { ...CAMPO }, zoomMax = 2, afuera = 0.25, estilos = Object.keys(ESTILOS), anchoCampo }) {
   const datos = prepararDatos({ sal, objetos, horizonte, anchoCampo, zoomMax });
   elegirPrincipal(datos, { zoomMax, afuera });
+  datos.tipo = tipoEscena(datos);
   const porEstilo = {};
   for (const id of estilos) {
     const e = ESTILOS[id];
@@ -823,8 +881,11 @@ export function consejoEscena({ resultado, sugerido, vista, horizonte, nivel = n
   const z = vista.w / sugerido.caja.w;
   // Un objeto chico sobre la mesa necesita el zoom (sin él no hay sujeto): se exige menos.
   const sj = sugerido.sujeto && sugerido.sujeto.caja;
-  const chico = resultado.datos && resultado.datos.interior && sj && sj.w * sj.h < 0.03;
-  const mostrar = parecido < 0.85 && (estilo !== 'recomendado' || sugerido.total - actual.total >= 6 + (chico ? 3 : 8) * Math.max(0, z - 1));
+  const dd = resultado.datos;
+  const chico = dd && dd.interior && sj && sj.w * sj.h < 0.03;
+  // Con un sujeto confiable (persona u objeto) cerrar sobre él ya es la mejora.
+  const firme = dd && dd.tipo && dd.tipo !== 'paisaje' && confiable(dd.objetos[0], dd);
+  const mostrar = parecido < 0.85 && (estilo !== 'recomendado' || sugerido.total - actual.total >= 6 + (firme ? 1.5 : chico ? 3 : 8) * Math.max(0, z - 1));
   const nombre = resultado.objetos.length ? NOMBRES[resultado.objetos[0].categoria] || resultado.objetos[0].categoria : null;
 
   let texto, aviso = null;

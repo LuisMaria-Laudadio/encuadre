@@ -156,3 +156,47 @@ test('analizador: el sujeto elegido viaja en el resultado y las manchas no se cu
   assert.match(r.descripcion.texto, /^taza/);
   assert.ok(r.consejo.mostrarSugerencia);
 });
+
+test('persona: retrato con los ojos cerca del tercio de arriba, aire sobre la cabeza y sin cortar en las rodillas', () => {
+  const P = { x: 0.55, y: 0.3, w: 0.18, h: 0.5 };
+  const px = imagen({ franjas: [{ hasta: 0.6, c: PARED }, { hasta: 1, c: [150, 150, 150] }], rects: [{ ...P, c: [60, 80, 150] }] });
+  const sal = mapaSaliencia(px, W, H);
+  const objetos = [{ ...P, score: 0.9, categoria: 'person' }];
+  reforzarConObjetos(sal, objetos);
+  const r = buscarEstilos({ sal, objetos, zoomMax: 2.88, afuera: 0, anchoCampo: 1440, estilos: ['recomendado'] });
+  assert.equal(r.datos.tipo, 'persona');
+  const c = r.estilos.recomendado.caja;
+  const vOjos = (P.y + 0.1 * P.h - c.y) / c.h;
+  assert.ok(Math.abs(vOjos - 1 / 3) < 0.12, `ojos en ${vOjos.toFixed(2)} del cuadro`);
+  assert.ok(P.y - c.y > 0.04 * c.h, 'aire sobre la cabeza');
+  const abajo = c.y + c.h;
+  if (abajo < P.y + P.h) {
+    const t = (abajo - P.y) / P.h;
+    assert.ok(Math.abs(t - 0.72) > 0.05 && Math.abs(t - 0.17) > 0.05, `corta en ${t.toFixed(2)} de la altura`);
+  }
+  assert.ok(1 / c.w > 1.2, 'cierra sobre la persona');
+});
+
+test('una persona chiquita en un paisaje grande sigue siendo paisaje', () => {
+  const P = { x: 0.5, y: 0.5, w: 0.03, h: 0.07 };
+  const px = imagen({ franjas: [{ hasta: 0.55, c: CIELO }, { hasta: 1, c: PASTO }], rects: [{ ...P, c: [200, 40, 40] }] });
+  const sal = mapaSaliencia(px, W, H);
+  const objetos = [{ ...P, score: 0.8, categoria: 'person' }];
+  const r = buscarEstilos({ sal, objetos, horizonte: detectarHorizonte(px, W, H), zoomMax: 2.88, afuera: 0, anchoCampo: 1440, estilos: ['recomendado'] });
+  assert.equal(r.datos.tipo, 'paisaje');
+  assert.ok(1 / r.estilos.recomendado.caja.w <= ZOOM_PAISAJE + 1e-6);
+});
+
+test('objeto: con sujeto confiable el cuadro cierra (lado mayor cerca de la mitad del cuadro)', () => {
+  const O = { x: 0.4, y: 0.45, w: 0.14, h: 0.18 };
+  const px = imagen({ franjas: [{ hasta: 0.4, c: PARED }, { hasta: 1, c: MESA }], rects: [{ ...O, c: [30, 90, 160] }] });
+  const sal = mapaSaliencia(px, W, H);
+  const objetos = [{ ...O, score: 0.8, categoria: 'vase' }];
+  reforzarConObjetos(sal, objetos);
+  const a = crearAnalizador();
+  const r = a.analizar({ rgba: px, w: W, h: H, objetos: objetos.map((o) => ({ ...o, nombre: 'florero' })), zoomMax: 2.88, afuera: 0, anchoCampo: 1440, suavizar: false });
+  assert.equal(r.tipo, 'objeto');
+  assert.ok(r.consejo.mostrarSugerencia);
+  const lado = Math.max(O.w, O.h) / r.sugerido.caja.w;
+  assert.ok(lado >= 0.4 && lado <= 0.7, `el florero ocupa ${(lado * 100).toFixed(0)} % del cuadro`);
+});
