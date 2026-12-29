@@ -950,13 +950,13 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
 // la cámara) y después afina alrededor de los mejores.
 // `afuera`: cuánto puede salirse del campo (fracción del lado); 0 = solo adentro.
 // El foco nunca ocupa casi toda la pantalla: como mucho esta parte del lado.
-export const FOCO_MAX = { objeto: 0.7, persona: 0.75, paisaje: 0.72 };
+export const FOCO_MAX = { objeto: 0.6, persona: 0.65, paisaje: 0.62 };
 // Tamaño del foco según la distancia: algo lejos se ve chico y el foco se
 // cierra sobre eso; algo cerca se ve grande y el foco se abre, hasta el tope.
 export function ladoFoco(datos) {
   const tope = FOCO_MAX[datos.tipo] || FOCO_MAX.objeto, p = datos.objetos[0];
   if (!p || datos.tipo === 'paisaje') return tope;
-  return Math.min(tope, Math.max(p.w, p.h) / 0.72);
+  return Math.min(tope, Math.max(p.w, p.h) / 0.8);
 }
 
 export function buscar(datos, estilo, { zoomMax = 2, afuera = 0.25 } = {}) {

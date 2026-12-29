@@ -60,7 +60,7 @@ test('el foco nunca toma casi toda la pantalla, y con el foco ya puesto no propo
   reforzarConObjetos(sal, objetos);
   const desde = (vista) => { const r = buscarEncuadre({ sal, objetos, zoomMax: 3, vista }); return { r, k: consejoEscena({ resultado: r, sugerido: r.mejor, vista, horizonte: null }) }; };
   const { r, k } = desde({ x: 0, y: 0, w: 1, h: 1 });
-  assert.ok(r.mejor.caja.w <= 0.7 + 1e-6, `ocupa ${r.mejor.caja.w}`);
+  assert.ok(r.mejor.caja.w <= FOCO_MAX.objeto + 1e-6, `ocupa ${r.mejor.caja.w}`);
   assert.equal(k.mostrarSugerencia, true);
   assert.equal(desde(r.mejor.caja).k.listo, true);
 });
