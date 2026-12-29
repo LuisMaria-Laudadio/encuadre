@@ -38,6 +38,10 @@ async function cargar({ raiz, modelo }) {
       detector = await Vision.ObjectDetector.createFromOptions(archivos, {
         baseOptions: { modelAssetBuffer: buffer, delegate }, runningMode: 'VIDEO', scoreThreshold: 0.3, maxResults: 8,
       });
+      // La primera detección arma el modelo en la placa y tarda varios segundos:
+      // se hace ahora, con una imagen vacía, y no cuando se toca ✦.
+      self.postMessage({ tipo: 'progreso' });
+      detector.detectForVideo(new ImageData(320, 427), 0);
       return delegate;
     } catch (e) { ultimoError = e; }
   }

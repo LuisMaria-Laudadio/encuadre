@@ -60,6 +60,7 @@ button:focus-visible, label:focus-within { outline: 2px solid var(--guia); outli
 /* El instante congelado (disparo, cambio de lente): encima del video, con su filtro y espejo. */
 .vivo > .congelado { z-index: 1; pointer-events: none; }
 .reactivar { position: absolute; inset: 0; z-index: 3; border: 0; background: rgba(0,0,0,.72); color: var(--ink); font-size: 17px; font-weight: 600; padding: 24px; }
+.medidor { position: absolute; left: 8px; top: 44px; z-index: 2; margin: 0; padding: 8px 10px; border-radius: 10px; background: rgba(0,0,0,.72); color: #fff; font: 500 11px/1.5 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre-wrap; }
 .linterna { width: 28px; padding: 0; display: grid; place-items: center; }
 .vineta { position: absolute; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(ellipse at center, transparent 45%, #000 100%); }
 .fecha-previa { position: absolute; right: 5.6%; bottom: 4.4%; font: 600 clamp(11px, 3.4vw, 18px) "Courier New", ui-monospace, monospace; color: #ffb35c; text-shadow: 0 0 6px rgba(255,120,30,.9); pointer-events: none; }
@@ -71,7 +72,7 @@ button:focus-visible, label:focus-within { outline: 2px solid var(--guia); outli
 .insignias { position: absolute; top: 10px; left: 0; right: 0; display: flex; justify-content: center; gap: 6px; pointer-events: none; }
 .insignia { background: var(--guia); color: #000; border-radius: 6px; padding: 2px 7px; font-size: 12px; font-weight: 600; }
 .pildora { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 24px); display: flex; align-items: center; gap: 8px;
-  padding: 5px 6px 5px 12px; border-radius: 999px; background: rgba(28,28,30,.82); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  padding: 5px 6px 5px 12px; border-radius: 999px; background: rgba(28,28,30,.9);
   font-size: 13px; font-weight: 500; color: var(--ink); white-space: nowrap; pointer-events: none; }
 .pildora span { overflow: hidden; text-overflow: ellipsis; }
 .pildora b { flex: none; padding: 2px 9px; border-radius: 999px; background: var(--guia); color: #000; font-size: 12px; font-weight: 600; transition: background .2s; }

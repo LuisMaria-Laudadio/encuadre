@@ -173,32 +173,33 @@ export function dibujarHorizonte(ctx, W, H, y0, y1, derecho) {
   ctx.restore();
 }
 
-// Encuadre sugerido: la zona de afuera se oscurece para que se vea la foto propuesta.
-export function dibujarSugerencia(ctx, W, H, c, etiqueta) {
+// La toma elegida, como un foco: lo de afuera se apaga y la toma queda viva,
+// con esquinas redondeadas y el nombre debajo. Sin líneas ni sombras difusas
+// (se dibuja en cada cuadro). `fuerza` (0 a 1) es cuánto se apaga lo de afuera.
+export function dibujarFoco(ctx, W, H, c, etiqueta, fuerza = 1) {
   const dpr = ctx.dpr || 1;
   const x = c.x * W, y = c.y * H, w = c.w * W, h = c.h * H;
   ctx.save();
-  ctx.fillStyle = 'rgba(0,0,0,0.38)';
+  ctx.fillStyle = `rgba(0,0,0,${(0.62 * fuerza).toFixed(3)})`;
   ctx.beginPath();
   ctx.rect(0, 0, W, H);
-  ctx.rect(x, y + h, w, -h); // agujero (sentido contrario)
+  ctx.roundRect(x, y, w, h, Math.min(22 * dpr, w / 4));
   ctx.fill('evenodd');
-  ctx.strokeStyle = COLOR.guia;
-  ctx.lineWidth = 2.5 * dpr;
-  ctx.shadowColor = 'rgba(0,0,0,0.4)';
-  ctx.shadowBlur = 6;
-  ctx.strokeRect(x, y, w, h);
-  ctx.shadowBlur = 0;
   if (etiqueta) {
-    ctx.font = `600 ${12.5 * dpr}px system-ui, -apple-system, sans-serif`;
-    const tw = ctx.measureText(etiqueta).width + 16 * dpr, th = 24 * dpr;
-    // Dentro del cuadro, arriba (debajo de las insignias) y lejos de los botones de zoom.
-    const tx = Math.min(Math.max(x + w / 2 - tw / 2, 4 * dpr), W - tw - 4 * dpr);
-    const ty = Math.min(Math.max(y + 8 * dpr, 40 * dpr), y + h - th - 8 * dpr, H - th - 60 * dpr);
-    ctx.fillStyle = COLOR.guia;
-    ctx.beginPath(); ctx.roundRect(tx, ty, tw, th, th / 2); ctx.fill();
-    ctx.fillStyle = '#111';
-    ctx.fillText(etiqueta, tx + 8 * dpr, ty + 16.5 * dpr);
+    const texto = etiqueta[0].toUpperCase() + etiqueta.slice(1);
+    ctx.font = `600 ${15 * dpr}px system-ui, -apple-system, sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const tw = ctx.measureText(texto).width, m = 12 * dpr, alto = 20 * dpr;
+    const tx = Math.min(Math.max(x + w / 2, tw / 2 + m), W - tw / 2 - m);
+    // Debajo de la toma; si no entra (ahí están los botones), arriba; si tampoco, adentro.
+    const piso = H - 62 * dpr;
+    let ty = y + h + m + alto / 2;
+    if (ty + alto / 2 > piso) ty = y - m - alto / 2;
+    if (ty - alto / 2 < m) ty = Math.min(y + h, piso) - m - alto / 2;
+    ctx.fillStyle = 'rgba(0,0,0,0.5)';
+    ctx.beginPath(); ctx.roundRect(tx - tw / 2 - 10 * dpr, ty - 14 * dpr, tw + 20 * dpr, 28 * dpr, 14 * dpr); ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.fillText(texto, tx, ty);
   }
   ctx.restore();
 }
