@@ -15,13 +15,15 @@ import {
 } from './presets.js';
 import { abrirGaleria, nuevoId, unir, pendientes, nombresUnicos, pedirPersistencia } from './galeria.js';
 import { NOMBRES, ESTILOS } from './escena.js';
+import { opcionesEncuadre, proximaOpcion, nombrarToma, textoToma } from './opciones.js';
+import { escucharGestos } from './gestos.js';
 import {
   COLOR, dibujarGrilla, dibujarCaja, dibujarFantasma, dibujarEsqueleto, dibujarNivel, svgPose,
-  dibujarObjetos, dibujarHorizonte, dibujarFoco,
+  dibujarObjetos, dibujarHorizonte, dibujarFoco, svgIcono,
 } from './dibujo.js';
 import {
   rangoZoom, botonesZoom, escalarCaja, centrada, dentroDelCampo, recorteFoto, espejarRect,
-  tamanoSalida, grises, elegirVersion, magnitudGiro, suavizar, umbralQuieto,
+  tamanoSalida, grises, parecido, elegirVersion, magnitudGiro, suavizar, umbralQuieto,
 } from './camara.js';
 
 const $ = (id) => document.getElementById(id);
@@ -70,7 +72,10 @@ let crudos = null, sinPersona = 0, analisis = null, ultimaPose = 0;
 const escena = {
   r: null, objetos: [], ultimoObjetos: -1e9, cadaObjetos: 600, ultimoAnalisis: -1e9, pedirVista: false,
   dibujada: null, sucio: true, presetVisto: null, presetVeces: 0, presetSugerido: null, disponibles: '', escaneos: 0,
+  // Cuadros buenos de la última búsqueda, cuál se muestra, y los ya vistos en esta escena.
+  opciones: [], opcion: 0, vistas: [], firma: null,
 };
+const menosMovimiento = matchMedia('(prefers-reduced-motion: reduce)');
 
 let consejoMostrado = '', consejoCandidato = '', candidatoDesde = 0;
 let listoDesde = 0, ultimoDisparo = 0;
@@ -178,7 +183,7 @@ const analista = (() => {
 // ---------- Inicio y carga ----------
 
 function dibujarPortada() {
-  // Un paisaje mínimo con el cuadro amarillo de enfoque en el punto fuerte.
+  // Un paisaje mínimo con la toma elegida como se ve en la app: viva, y lo demás apagado.
   $('inicioFigura').innerHTML = `<svg viewBox="0 0 300 400" preserveAspectRatio="xMidYMid slice">
     <defs><linearGradient id="cieloG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3b4a6b"/><stop offset=".7" stop-color="#d98a6a"/><stop offset="1" stop-color="#f2c38b"/></linearGradient></defs>
     <rect width="300" height="267" fill="url(#cieloG)"/>
@@ -186,8 +191,7 @@ function dibujarPortada() {
     <path d="M0 267 L70 228 L120 250 L185 210 L240 242 L300 225 L300 400 L0 400 Z" fill="#141418"/>
     <rect x="0" y="267" width="300" height="133" fill="#0d0d10" opacity=".55"/>
     <g stroke="#ffffff30" stroke-width="1"><line x1="100" y1="0" x2="100" y2="400"/><line x1="200" y1="0" x2="200" y2="400"/><line x1="0" y1="133" x2="300" y2="133"/><line x1="0" y1="267" x2="300" y2="267"/></g>
-    <rect x="160" y="100" width="80" height="80" fill="none" stroke="${COLOR.guia}" stroke-width="2"/>
-    <circle cx="240" cy="180" r="5" fill="${COLOR.guia}" stroke="#000" stroke-width="1.5"/>
+    <path d="M0 0H300V400H0Z M136 76a14 14 0 0 0-14 14V246a14 14 0 0 0 14 14H252a14 14 0 0 0 14-14V90a14 14 0 0 0-14-14Z" fill="#000" fill-opacity=".6" fill-rule="evenodd"/>
   </svg>`;
 }
 
@@ -211,7 +215,7 @@ function esperarServiceWorker() {
 
 avisar('Cargando el motor de visión…');
 const cargaObjetos = esperarServiceWorker().then(() => cargarDetectorObjetos())
-  .then((d) => { detObjetos = d; avisar('Listo.'); })
+  .then((d) => { detObjetos = d; avisar(navigator.onLine === false ? 'Sin internet: la app funciona igual.' : 'Listo: todo pasa en tu teléfono, sin cuenta.'); })
   .catch((e) => { console.error(e); avisar('No pude cargar el detector de objetos: igual analizo la imagen.', true); });
 // El de pose solo se carga si se usa el modo Personas.
 function pedirPose() {
@@ -231,7 +235,11 @@ async function abrirCamara() {
   } catch (e) {
     console.error(e);
     if (!window.isSecureContext) avisar('La cámara solo funciona por https:// o en localhost.', true);
-    else if (e.name === 'NotAllowedError') avisar('Necesito permiso para usar la cámara.', true);
+    else if (e.name === 'NotAllowedError') {
+      avisar(esIOS ? 'Falta el permiso de la cámara. Tocá de nuevo y elegí Permitir. Si no te pregunta: Ajustes → Apps → Safari → Cámara → Permitir.'
+        : 'Falta el permiso de la cámara. Tocá de nuevo y elegí Permitir. Si no te pregunta, activala en el candado de la barra de direcciones.', true);
+      $('abrirCamara').textContent = 'Probar de nuevo';
+    } else if (e.name === 'NotReadableError') avisar('Otra app está usando la cámara. Cerrala y probá de nuevo.', true);
     else avisar('No pude abrir la cámara: ' + e.message, true);
   }
 }
@@ -374,6 +382,7 @@ function reiniciarAnalisis() {
   optico.pedido++; // un cambio de lente a medias ya no mueve la vista
   crudos = null; ultimoTiempoVideo = -1; imagenPendiente = true;
   Object.assign(escena, { r: null, objetos: [], ultimoObjetos: -1e9, ultimoAnalisis: -1e9, pedirVista: false, dibujada: null, sucio: true, presetVisto: null, presetVeces: 0 });
+  olvidarEscena();
   analista.reiniciar();
   escena.escaneos++; // una búsqueda en curso ya no vale
   if (fijar.fase !== 'libre') { cambiarFase('libre'); fijar.caja = fijar.objetivo = fijar.arrastre = null; }
@@ -605,9 +614,9 @@ async function recibir(promesa) {
   try { r = await promesa; } catch (e) { console.error(e); return; }
   if (!r) return null;
   escena.r = r; escena.sucio = true; escena.recibidoEn = performance.now();
-  // Filtro sugerido para esta escena: se anuncia unos segundos.
+  // Filtro sugerido para esta escena: se ofrece cuando la toma ya está quieta (ver pintarSugerencia).
   const id = r.preset ? r.preset.id : null;
-  if (id !== escena.presetSugerido) { escena.presetSugerido = id; escena.tipHasta = performance.now() + 4000; pintarControles(); }
+  if (id !== escena.presetSugerido) { escena.presetSugerido = id; tipFiltro.pendiente = !!id; tipFiltro.hasta = 0; pintarControles(); }
   const disp = r.disponibles.join(',');
   if (disp !== escena.disponibles) { escena.disponibles = disp; pintarControles(); }
   return r;
@@ -661,7 +670,7 @@ async function escanear() {
   const id = ++escena.escaneos, t0 = performance.now();
   const vigente = () => escena.escaneos === id && fijar.fase === 'escaneando' && estado.modo === 'escena';
   // El análisis queda medido con esta lente y esta vista (para reusarlo después).
-  escena.opticoEscaneo = optico.actual; escena.vistaEscaneo = { ...vista }; escena.zoomMaxEscaneo = zoomMax();
+  escena.opticoEscaneo = optico.actual; escena.vistaEscaneo = { ...(vistaMeta || vista) }; escena.zoomMaxEscaneo = zoomMax();
   try {
     analista.reiniciar(); // cada búsqueda empieza de cero
     escena.objetos = [];
@@ -679,7 +688,11 @@ async function escanear() {
     if (lm.width !== MW || lm.height !== MH) { lm.width = MW; lm.height = MH; }
     cm.drawImage(fuente.el, c.x, c.y, c.w, c.h, 0, 0, MW, MH);
     const px = cm.getImageData(0, 0, MW, MH).data;
-    const r = await recibir(analista.pedir({ vista: { ...vista }, zoomMax: escena.zoomMaxEscaneo, estilo: estado.estilo, nivel: estado.nivel, rgba: px, w: MW, h: MH, objetos: escena.objetos, suavizar: false, afuera: 0, anchoCampo: c.w }, [px.buffer]));
+    // La misma escena que recién: lo que ya se mostró no se repite.
+    const firma = grises(px);
+    if (!mismaEscena(firma)) escena.vistas = [];
+    escena.firma = { gris: firma, lente: optico.actual };
+    const r = await recibir(analista.pedir({ vista: escena.vistaEscaneo, zoomMax: escena.zoomMaxEscaneo, estilo: estado.estilo, nivel: estado.nivel, rgba: px, w: MW, h: MH, objetos: escena.objetos, suavizar: false, afuera: 0, anchoCampo: c.w }, [px.buffer]));
     if (!vigente()) return;
     if (!r) throw new Error('sin resultado');
     tiempos.busqueda = performance.now() - t0;
@@ -687,12 +700,59 @@ async function escanear() {
     const falta = 800 - (performance.now() - t0);
     if (falta > 0) await espera(falta);
     if (!vigente()) return;
-    proponerCuadro(r);
+    escena.opciones = opcionesEncuadre(r, escena.vistaEscaneo);
+    escena.opcion = proximaOpcion(escena.opciones, escena.vistas);
+    proponerCuadro(r, escena.opciones[escena.opcion]);
     fijarCuadro();
   } catch (e) {
     console.error(e);
     if (vigente()) { cambiarFase('libre'); vistaMeta = { x: 0, y: 0, w: 1, h: 1 }; }
   }
+}
+
+// ---------- Otra opción de la misma escena ----------
+
+function olvidarEscena() { escena.opciones = []; escena.opcion = 0; escena.vistas = []; escena.firma = null; }
+
+// ¿La cámara sigue viendo lo mismo que en la última búsqueda? Compara dos
+// imágenes de 64 px: una lectura por toque, nunca de forma continua.
+function mismaEscena(ahora) {
+  const f = escena.firma;
+  if (!f || f.gris.length !== ahora.length || Math.abs(optico.actual / f.lente - 1) > 0.01) return false;
+  return parecido(f.gris, ahora).r > 0.8;
+}
+function firmaActual() {
+  const c = campo();
+  cm.drawImage(fuente.el, c.x, c.y, c.w, c.h, 0, 0, lm.width, lm.height);
+  return grises(cm.getImageData(0, 0, lm.width, lm.height).data);
+}
+
+// "✦ Otra": pasa al siguiente cuadro bueno, sin volver a buscar. Si había un
+// aviso (sin sujeto, poca luz…) o la cámara ya apunta a otro lado, busca de nuevo.
+function otraOpcion() {
+  if (fijar.fase !== 'fijado') return;
+  const n = escena.opciones.length;
+  if (fijar.aviso || n < 2 || (fuente.tipo === 'video' && !mismaEscena(firmaActual()))) { soltarFijado(); escanear(); return; }
+  escena.opcion = (escena.opcion + 1) % n;
+  const o = escena.opciones[escena.opcion];
+  // Si ya estaba acercada, la vista va directo de un cuadro al otro.
+  const directo = fijar.entrado && !fijar.apuntando;
+  proponerCuadro(escena.r, { ...o, caja: deEscaneo(o.caja) });
+  fijarCuadro(directo);
+}
+
+let otraPintada = '';
+function pintarOtra() {
+  const b = $('botonOtra'), fijado = fijar.fase === 'fijado';
+  const n = escena.opciones.length, aviso = fijado && !!consejoFijado().aviso;
+  const clave = !fijado || (n < 2 && !aviso) ? '' : aviso ? 'aviso' : `${escena.opcion}/${n}`;
+  if (clave === otraPintada) return;
+  otraPintada = clave;
+  b.hidden = !clave;
+  b.classList.toggle('de-nuevo', aviso);
+  if (aviso) { b.textContent = '✦ Buscar de nuevo'; b.removeAttribute('aria-label'); return; }
+  b.innerHTML = `<span>✦ Otra</span><i aria-hidden="true">${escena.opciones.map((_, i) => `<u${i === escena.opcion ? ' class="actual"' : ''}></u>`).join('')}</i>`;
+  b.setAttribute('aria-label', `Ver otro encuadre (${escena.opcion + 1} de ${n})`);
 }
 
 function soltarFijado() {
@@ -717,15 +777,21 @@ async function reproponer() {
   const id = ++escena.escaneos;
   const r = await recibir(analista.pedir({ vista: escena.vistaEscaneo, zoomMax: escena.zoomMaxEscaneo, estilo: estado.estilo, nivel: estado.nivel, afuera: 0 }));
   if (!r || id !== escena.escaneos || estado.modo !== 'escena' || fijar.fase === 'libre' || fijar.fase === 'escaneando') return;
-  proponerCuadro({ ...r, sugerido: r.sugerido && { ...r.sugerido, caja: deEscaneo(r.sugerido.caja) } });
+  escena.opciones = opcionesEncuadre(r, escena.vistaEscaneo);
+  escena.opcion = 0;
+  proponerCuadro(r, { ...escena.opciones[0], caja: deEscaneo(escena.opciones[0].caja) });
   fijarCuadro();
 }
 
-// Llega un análisis mientras se escanea: se propone el cuadro.
-function proponerCuadro(r) {
-  const c = r.sugerido && r.consejo.mostrarSugerencia ? r.sugerido.caja : { ...vista };
-  fijar.caja = { ...c };
-  fijar.total = r.sugerido && r.consejo.mostrarSugerencia ? r.sugerido.total : r.consejo.puntaje;
+// Llega un análisis mientras se escanea: se propone el cuadro (la opción `o`).
+function proponerCuadro(r, o = opcionesEncuadre(r, vista)[0]) {
+  fijar.caja = { ...o.caja };
+  fijar.total = o.total;
+  fijar.estilo = o.estilo;
+  fijar.variante = o.principal ? 'recomendado' : o.estilo; // la principal no lleva apellido
+  fijar.vivo = !!(r.objetos && r.objetos[0] && r.objetos[0].vivo);
+  if (!escena.opciones.length) escena.opciones = [o];
+  escena.vistas.push(aEscaneo(o.caja));
   fijar.descripcion = r.descripcion || null;
   fijar.tipo = r.tipo || null;
   // Lo que el motor avisa (torcido, no entra, poca luz, sin sujeto, estilo que no aplica) manda sobre el "Listo".
@@ -734,14 +800,14 @@ function proponerCuadro(r) {
   cambiarFase('ajustando');
 }
 
-async function fijarCuadro() {
+async function fijarCuadro(directo = false) {
   if (fijar.fase !== 'ajustando') return;
   const pedida = { ...fijar.caja }, id = ++fijar.pedido;
   cambiarFase('fijando');
   // Con el tamaño elegido, el analizador busca la mejor posición cerca.
   let caja = pedida;
   try {
-    const r = await analista.pedir({ refinar: aEscaneo(pedida), estilo: estado.estilo, afuera: 0 });
+    const r = await analista.pedir({ refinar: aEscaneo(pedida), estilo: fijar.estilo || estado.estilo, afuera: 0 });
     if (r && r.refinada) { caja = deEscaneo(r.refinada.caja); fijar.total = r.refinada.total; fijar.descripcion = r.descripcion || fijar.descripcion; }
   } catch (e) { console.error(e); }
   if (fijar.fase !== 'fijando' || id !== fijar.pedido || estado.modo !== 'escena') return;
@@ -752,11 +818,11 @@ async function fijarCuadro() {
   // Si el cuadro es la vista entera (sin sujeto o ya está bien), no hay nada que mostrar.
   const sinZoom = caja.w >= vista.w * 0.95 && desvio(caja) < 0.01;
   fijar.presentaDesde = performance.now();
-  fijar.presentarHasta = sinZoom ? 0 : fijar.presentaDesde + PRESENTAR_MS;
+  fijar.presentarHasta = sinZoom || directo ? 0 : fijar.presentaDesde + PRESENTAR_MS;
   fijar.entrado = false;
   fijar.apuntando = false;
   cambiarFase('fijado');
-  if (sinZoom) entrarAlCuadro();
+  if (sinZoom || directo) entrarAlCuadro();
 }
 
 const PRESENTAR_MS = 2000;
@@ -773,7 +839,7 @@ function entrarAlCuadro() {
   const meta = fijar.apuntando ? { x: 0, y: 0, w: 1, h: 1 } : limitarAlCampo(caja);
   // Casi igual a lo que ya se ve: sin animación.
   const igual = Math.abs(meta.w - vista.w) < 0.02 && Math.abs(meta.x - vista.x) < 0.01 && Math.abs(meta.y - vista.y) < 0.01;
-  if (igual) { vista = meta; vistaMeta = null; pintarZooms(); } else vistaMeta = meta;
+  if (igual || menosMovimiento.matches) { vista = meta; vistaMeta = null; pintarZooms(); } else vistaMeta = meta;
   escena.sucio = true;
 }
 
@@ -930,8 +996,6 @@ function puntoToque(e) {
 }
 lc.addEventListener('pointerdown', (e) => {
   if (estado.modo !== 'escena') return;
-  // Tocar mientras se muestra el cuadro: acercarse ya.
-  if (fijar.fase === 'fijado' && !fijar.entrado) { fijar.presentarHasta = 0; return; }
   if (fijar.fase !== 'ajustando' || !fijar.caja) return;
   const p = puntoToque(e), d = aVista(fijar.caja);
   const esquina = posEsquina(d);
@@ -970,6 +1034,76 @@ const terminarArrastre = () => {
 };
 lc.addEventListener('pointerup', terminarArrastre);
 lc.addEventListener('pointercancel', terminarArrastre);
+
+// ---------- Gestos del visor ----------
+//
+// Toque: mientras se presenta la toma, acercarse ya; si no, enfocar ahí.
+// Doble toque: con zoom o cuadro fijado vuelve a 1× (sale); si no, va a 2×.
+// Pellizco: zoom continuo; si había un cuadro fijado lo suelta sin saltos.
+
+const zoomTope = () => (optico.rango ? optico.rango.max * zoomDigitalMax() : zoomMax());
+let pinza = null;
+function pellizcar(paso, factor) {
+  if (!fuente) return;
+  if (paso === 'inicio') {
+    if (fijar.fase !== 'libre') cambiarFase('libre'); // el zoom lo manda la mano
+    vistaMeta = null; optico.pedido++;
+    pinza = { z0: zoomTotal(), z: zoomTotal(), cx: vista.x + vista.w / 2, cy: vista.y + vista.h / 2 };
+    return;
+  }
+  if (!pinza) return;
+  if (paso === 'mover') {
+    pinza.z = Math.min(zoomTope(), Math.max(optico.rango ? optico.rango.min : 1, pinza.z0 * factor));
+    const w = Math.min(1, optico.actual / pinza.z);
+    vista = dentroDelCampo({ x: pinza.cx - w / 2, y: pinza.cy - w / 2, w, h: w });
+    escena.sucio = true;
+    pintarZooms();
+    return;
+  }
+  // Al soltar: la lente toma lo que el recorte digital no puede (menos de lo
+  // que ve ahora, o tanto zoom que se vería lavado) si la vista está centrada.
+  const { z } = pinza, centro = Math.abs(vista.x + vista.w / 2 - 0.5) < 0.01 && Math.abs(vista.y + vista.h / 2 - 0.5) < 0.01;
+  pinza = null;
+  if (optico.rango && (z < optico.actual - 0.01 || (centro && z > optico.actual * 2))) irAZoom(z);
+  else pintarZooms();
+}
+
+// Enfocar donde se toca: solo si el navegador deja (Android). En iPhone,
+// Safari no da acceso al foco: se dice una vez, sin mostrar un cuadro de mentira.
+let avisoToque = { texto: '', hasta: 0, dado: false };
+function enfocar(u, v) {
+  if (!pista || fuente.tipo !== 'video') return;
+  let modos = [], soporta = {};
+  try { modos = (pista.getCapabilities && pista.getCapabilities().focusMode) || []; soporta = navigator.mediaDevices.getSupportedConstraints(); } catch { /* navegador viejo */ }
+  const modo = ['single-shot', 'continuous'].find((m) => modos.includes(m));
+  if (!modo || !soporta.pointsOfInterest) {
+    if (!avisoToque.dado && fijar.fase === 'libre') avisoToque = { texto: 'El foco es automático en este teléfono', hasta: performance.now() + 2500, dado: true };
+    return;
+  }
+  const [x, y] = aCampo(u, v), c = campo(), [w, h] = dims();
+  const r = restricciones({});
+  Object.assign(r.advanced[0], { focusMode: modo, pointsOfInterest: [{ x: (c.x + x * c.w) / w, y: (c.y + y * c.h) / h }] });
+  pista.applyConstraints(r).catch((e) => console.warn('No pude enfocar ahí', e));
+  const m = $('enfoque');
+  m.style.left = `${u * 100}%`; m.style.top = `${v * 100}%`;
+  m.hidden = false; m.classList.remove('on'); void m.offsetWidth; m.classList.add('on');
+}
+
+escucharGestos(lc, {
+  activo: () => !!fuente && fijar.fase !== 'ajustando',
+  toque(u, v) {
+    if (fijar.fase === 'fijado' && !fijar.entrado) { fijar.presentarHasta = 0; return true; }
+    if (fijar.fase === 'libre' || fijar.fase === 'fijado') enfocar(u, v);
+    return false;
+  },
+  dobleToque() {
+    if (fijar.fase === 'fijado') soltarFijado();
+    else if (fijar.fase === 'libre') irAZoom(zoomTotal(vistaMeta || vista) > 1.05 ? 1 : 2);
+  },
+  pellizco: pellizcar,
+});
+// iOS: que el pellizco no agrande la página cuando cae sobre los controles.
+$('camara').addEventListener('gesturestart', (e) => e.preventDefault());
 
 function cicloFijar(ahora) {
   if (fijar.fase === 'escaneando') {
@@ -1057,14 +1191,14 @@ function pintarEscena(ahora) {
   else if (fase === 'ajustando') texto = 'Ajustá el tamaño con la esquina · se fija al soltar';
   else if (fase === 'fijando') texto = 'Encuadrando…';
   else if (fase === 'fijado') { const f = consejoFijado(); texto = f.texto; listo = f.listo; inmediato = !f.apuntando; }
+  else if (ahora < avisoToque.hasta) { texto = avisoToque.texto; inmediato = true; }
   else texto = detObjetos ? 'Apuntá y tocá ✦ Mejor foto' : 'Cargando la IA…';
   mostrarConsejo(texto, ahora, inmediato);
   const progreso = progresoAuto(listo && !vistaMeta, ahora);
 
   if (progreso > 0) escena.sucio = true;
-  // El filtro sugerido se anuncia unos segundos; después queda el punto en su botón.
-  const conTip = r && r.preset && escena.presetSugerido && escena.presetSugerido !== estado.presetId && ahora < (escena.tipHasta || 0);
-  if (conTip) escena.sucio = true;
+  pintarSugerencia(ahora);
+  pintarOtra();
   if (!escena.sucio) return;
   escena.sucio = false;
 
@@ -1105,35 +1239,54 @@ function pintarEscena(ahora) {
 
   // Mientras se muestra la toma, el nombre va pegado a ella: sin píldora.
   const fp = fase === 'fijado' && fijar.objetivo ? consejoFijado() : null;
-  pintarPildora(fp && !fp.presentando ? fp : null);
+  if (fase !== 'fijando') pintarPildora(fp && !fp.presentando ? fp : null);
   if (fp && fp.presentando) $('insignias').hidden = true;
   $('puntaje').textContent = puntaje;
-  $('puntaje').hidden = fase === 'libre' || puntaje === '–';
+  $('puntaje').hidden = true; // un número suelto no dice nada: "Listo" y el consejo sí
   $('consejo').classList.toggle('listo', listo);
   $('botonDisparar').classList.toggle('listo', listo);
-  const tip = $('tipPose');
-  const textoTip = conTip
-    ? `Filtro sugerido: ${PRESETS.find((p) => p.id === escena.presetSugerido).nombre} (${r.preset.motivo})`
-    : fase === 'libre' && k && k.nombre ? `Sujeto: ${k.nombre}` : '';
-  tip.hidden = !textoTip;
-  tip.textContent = textoTip;
 }
 
-// Qué se encuadra, con el tipo de foto: "Retrato", "Paisaje · luz naranja", "Taza".
-function nombreToma() {
-  const texto = fijar.descripcion ? fijar.descripcion.texto : '';
-  if (fijar.aviso && fijar.aviso.tipo === 'sinSujeto') return texto;
-  if (fijar.tipo === 'persona') return 'Retrato';
-  if (fijar.tipo === 'paisaje') return texto ? `Paisaje · ${texto}` : 'Paisaje';
-  return texto;
+// Filtro sugerido: aparece cuando la toma ya está quieta (nunca mientras se
+// presenta), se puede probar con un toque y se va solo; queda el punto en la flechita.
+const tipFiltro = { pendiente: false, hasta: 0, puesto: '', pintado: '' };
+function pintarSugerencia(ahora) {
+  const quieta = fijar.fase === 'fijado' && !fijar.aviso && fijar.entrado && !fijar.apuntando && !vistaMeta;
+  if (quieta && tipFiltro.pendiente) { tipFiltro.pendiente = false; tipFiltro.hasta = ahora + 7000; }
+  const p = PRESETS.find((x) => x.id === escena.presetSugerido);
+  let clave = '';
+  if (quieta && p && ahora < tipFiltro.hasta) clave = estado.presetId === p.id ? (tipFiltro.puesto === p.id ? 'quitar' : '') : 'probar';
+  clave = clave && `${clave} ${p.id}`;
+  if (clave === tipFiltro.pintado) return;
+  tipFiltro.pintado = clave;
+  const b = $('chipFiltro');
+  b.hidden = !clave;
+  if (!clave) return;
+  b.innerHTML = `Filtro ${p.nombre} <b>${clave.startsWith('probar') ? 'Probar' : 'Quitar'}</b>`;
 }
+function tocarFiltro() {
+  const id = escena.presetSugerido;
+  const poner = estado.presetId !== id;
+  if (poner) tipFiltro.antes = estado.presetId;
+  tipFiltro.puesto = poner ? id : '';
+  estado.presetId = poner ? id : tipFiltro.antes || 'natural';
+  tipFiltro.hasta = performance.now() + (poner ? 5000 : 0);
+  guardarPrefs(); pintarControles();
+}
+
+// Qué se encuadra, con el tipo de foto: "Retrato", "Paisaje · luz naranja", "Objeto · taza".
+const partesToma = () => nombrarToma({
+  tipo: fijar.tipo, texto: fijar.descripcion ? fijar.descripcion.texto : '', estilo: fijar.variante, vivo: fijar.vivo, aviso: fijar.aviso && fijar.aviso.tipo,
+});
+const nombreToma = () => textoToma(partesToma());
+const AVISOS = { torcido: 'Torcido', noEntra: 'No entra', pocaLuz: 'Poca luz', sinSujeto: 'Sin sujeto', estilo: 'Otro estilo' };
 
 // Píldora arriba del visor mientras está fijado: qué se encuadra y si está listo.
 let pildoraPintada = '';
 function pintarPildora(f) {
   const el = $('pildora');
   const desc = nombreToma();
-  const estadoP = !f ? '' : f.listo ? 'Listo' : f.apuntando ? 'Apuntá' : f.aviso ? 'Ojo' : 'Encuadrando';
+  const estadoP = !f ? '' : f.listo ? 'Listo' : f.apuntando ? 'Apuntá' : f.aviso ? AVISOS[fijar.aviso.tipo] || 'Ojo' : 'Encuadrando';
   const clave = f ? `${desc}|${estadoP}` : '';
   if (clave === pildoraPintada) return;
   pildoraPintada = clave;
@@ -1142,8 +1295,12 @@ function pintarPildora(f) {
   if (!f) return;
   el.classList.toggle('listo', !!f.listo);
   el.innerHTML = '';
-  if (desc) { const s = document.createElement('span'); s.textContent = desc[0].toUpperCase() + desc.slice(1); el.append(s); }
+  const { icono, clase, detalle } = partesToma();
+  if (icono) el.insertAdjacentHTML('beforeend', svgIcono(icono));
+  if (desc) { const s = document.createElement('span'); s.textContent = clase; if (detalle) { const d = document.createElement('em'); d.textContent = ` · ${detalle}`; s.append(d); } el.append(s); }
   const b = document.createElement('b'); b.textContent = estadoP; el.append(b);
+  // Para el lector de pantalla va en la misma línea que se anuncia (la de estado).
+  $('lectorToma').textContent = desc ? `${desc}: ` : '';
 }
 
 // Atajo para pruebas: fija directamente el cuadro sugerido.
@@ -1181,6 +1338,17 @@ function pintarZooms() {
   // Como en iOS: el botón activo muestra el zoom real ("2,3×"), los otros solo el número.
   let activo = 0;
   opciones.forEach((z, i) => { if (actual >= z - 0.05) activo = i; });
+  // Con los mismos botones se cambia solo el texto: durante el pellizco no se
+  // rehacen en cada cuadro y no se pierde el foco del teclado.
+  const hechos = $('zooms').children;
+  if (hechos.length === opciones.length && opciones.every((z, i) => +hechos[i].dataset.zoom === z)) {
+    opciones.forEach((z, i) => {
+      const n = (i === activo ? Math.round(actual * 10) / 10 : z).toString().replace('.', ',') + (i === activo ? '×' : '');
+      if (hechos[i].textContent !== n) hechos[i].textContent = n;
+      if (hechos[i].getAttribute('aria-pressed') !== String(i === activo)) hechos[i].setAttribute('aria-pressed', String(i === activo));
+    });
+    return;
+  }
   $('zooms').innerHTML = opciones.map((z, i) => {
     const n = (i === activo ? Math.round(actual * 10) / 10 : z).toString().replace('.', ',');
     return `<button type="button" data-zoom="${z}" aria-pressed="${i === activo}" aria-label="Zoom ${String(z).replace('.', ',')}×">${i === activo ? n + '×' : n}</button>`;
@@ -1236,6 +1404,7 @@ function pintarPersona(puntos, ahora) {
 
   mostrarConsejo(detPose ? analisis.consejo : 'Cargando el coach de personas…', ahora);
   $('puntaje').textContent = analisis.persona ? analisis.puntaje : '–';
+  $('puntaje').hidden = !analisis.persona;
   $('consejo').classList.toggle('listo', analisis.listo);
   $('botonDisparar').classList.toggle('listo', analisis.listo);
   $('tipPose').hidden = !pose;
@@ -2001,8 +2170,10 @@ function armarControles() {
   $('botonPanel').addEventListener('click', () => { estado.panel = !estado.panel; guardarPrefs(); pintarControles(); });
   $('botonAuto').addEventListener('click', () => { estado.auto = !estado.auto; guardarPrefs(); pintarControles(); });
   $('botonMedidor').addEventListener('click', alternarMedidor);
-$('botonDisparar').addEventListener('click', disparar);
+  $('botonDisparar').addEventListener('click', disparar);
   $('botonEscanear').addEventListener('click', escanear);
+  $('botonOtra').addEventListener('click', otraOpcion);
+  $('chipFiltro').addEventListener('click', tocarFiltro);
   $('botonGirar').addEventListener('click', async () => {
     const g = $('botonGirar');
     if (g.disabled) return;
@@ -2119,9 +2290,12 @@ function pintarControles() {
   $('poses').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String((b.dataset.pose || null) === estado.poseId)));
   $('presets').querySelectorAll('button').forEach((b) => {
     b.setAttribute('aria-pressed', String(b.dataset.preset === estado.presetId));
-    b.classList.toggle('sugerido', b.dataset.preset === escena.presetSugerido);
+    const sug = b.dataset.preset === escena.presetSugerido;
+    b.classList.toggle('sugerido', sug);
+    if (sug) b.setAttribute('aria-label', `${b.textContent} (sugerido)`); else b.removeAttribute('aria-label');
   });
   $('botonProporcion').textContent = PROPORCIONES[estado.proporcion][0];
+  $('botonProporcion').setAttribute('aria-label', `Proporción ${PROPORCIONES[estado.proporcion][0].replace(':', ' por ')}`);
   const bc = $('botonComposicion');
   bc.textContent = estado.composicion === 'tercios' ? 'Tercios' : 'Centro';
   bc.setAttribute('aria-pressed', String(estado.composicion === 'tercios'));
@@ -2129,7 +2303,6 @@ function pintarControles() {
 
   const pose = poseElegida();
   $('tipPose').hidden = esEscena || !pose;
-  $('tipPose').style.bottom = esEscena ? '106px' : '';
   $('tipPose').textContent = pose ? pose.tip : '';
 
   const preset = presetElegido();

@@ -21,17 +21,18 @@ export function dibujarGrilla(ctx, W, H) {
   ctx.restore();
 }
 
+// Dónde va la persona (modo Personas): como el foco de Escena, más suave y sin líneas.
 export function dibujarCaja(ctx, W, H, caja, color, progreso = 0) {
-  const x = caja.x * W, y = caja.y * H, w = caja.w * W, h = caja.h * H;
+  const x = caja.x * W, y = caja.y * H, w = caja.w * W, h = caja.h * H, dpr = ctx.dpr || 1;
   ctx.save();
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 2.5 * (ctx.dpr || 1);
-  ctx.shadowColor = 'rgba(0,0,0,0.35)';
-  ctx.shadowBlur = 6;
-  ctx.strokeRect(x, y, w, h);
+  ctx.fillStyle = 'rgba(0,0,0,0.38)';
+  ctx.beginPath();
+  ctx.rect(0, 0, W, H);
+  ctx.roundRect(x, y, w, h, Math.min(18 * dpr, w / 4));
+  ctx.fill('evenodd');
   if (progreso > 0) { // barra que se llena antes del disparo automático
     ctx.fillStyle = color;
-    ctx.fillRect(x, y + h + 6 * (ctx.dpr || 1), w * Math.min(1, progreso), 3 * (ctx.dpr || 1));
+    ctx.fillRect(x, y + h + 6 * dpr, w * Math.min(1, progreso), 3 * dpr);
   }
   ctx.restore();
 }
@@ -135,6 +136,15 @@ export function svgPose(plantilla, cuadrado = true) {
 }
 
 // ---------- Modo Escena ----------
+
+// Qué clase de foto es, para la píldora: persona, montañas, caja o huella.
+const ICONOS = {
+  retrato: '<circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c.6-4.2 3.6-6.5 7.5-6.5s6.9 2.3 7.5 6.5"/>',
+  paisaje: '<path d="M2.5 19 9 8l4.2 7L16 11l5.5 8Z"/><circle cx="17.5" cy="6" r="1.8"/>',
+  objeto: '<path d="M12 3 4 7.5v9L12 21l8-4.5v-9ZM4.3 7.7 12 12l7.7-4.3M12 12v8.8"/>',
+  animal: '<g fill="currentColor" stroke="none"><ellipse cx="6" cy="11" rx="1.9" ry="2.5"/><ellipse cx="10" cy="6.5" rx="1.9" ry="2.7"/><ellipse cx="14.5" cy="6.5" rx="1.9" ry="2.7"/><ellipse cx="18.5" cy="11" rx="1.9" ry="2.5"/><path d="M12.2 11.5c-2.8 0-5.2 3-5.2 5.3 0 1.7 1.3 2.5 2.7 2.5 1 0 1.6-.4 2.5-.4s1.5.4 2.5.4c1.4 0 2.7-.8 2.7-2.5 0-2.3-2.4-5.3-5.2-5.3Z"/></g>',
+};
+export const svgIcono = (id) => (ICONOS[id] ? `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONOS[id]}</svg>` : '');
 
 // Objetos reconocidos: esquinas finas y el nombre del principal.
 export function dibujarObjetos(ctx, W, H, objetos, principal) {
