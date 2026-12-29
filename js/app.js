@@ -727,6 +727,7 @@ function proponerCuadro(r) {
   fijar.caja = { ...c };
   fijar.total = r.sugerido && r.consejo.mostrarSugerencia ? r.sugerido.total : r.consejo.puntaje;
   fijar.descripcion = r.descripcion || null;
+  fijar.tipo = r.tipo || null;
   // Lo que el motor avisa (torcido, no entra, poca luz, sin sujeto, estilo que no aplica) manda sobre el "Listo".
   fijar.aviso = r.consejo.aviso ? { tipo: r.consejo.aviso, texto: r.consejo.texto } : null;
   fijar.ultimaInteraccion = performance.now();
@@ -1001,6 +1002,8 @@ function consejoFijado() {
   // "Enderezá" con el sensor de nivel se va solo cuando el celular queda derecho.
   if (a && !(a.tipo === 'torcido' && estado.nivel !== null && Math.abs(estado.nivel) <= 3)) return { texto: a.texto, listo: false, apuntando: false, aviso: true };
   const d = fijar.descripcion;
+  // Retrato en que la descripción se quedó con los colores: consejo de retrato.
+  if (fijar.tipo === 'persona' && !(d && /persona/.test(d.consejo || ''))) return { texto: 'Dejá los ojos cerca de la línea de arriba', listo: true, apuntando: false };
   return { texto: d && d.consejo ? d.consejo : '¡Listo! Sacá la foto', listo: true, apuntando: false };
 }
 
@@ -1083,7 +1086,7 @@ function pintarEscena(ahora) {
   if (fase === 'escaneando') dibujarBarrida(cc, W, H, ahora - fijar.desde);
   if (fase === 'fijado' && fijar.objetivo) {
     const f = consejoFijado();
-    const nombre = fijar.descripcion ? fijar.descripcion.texto : '';
+    const nombre = nombreToma();
     if (f.presentando) {
       // La pantalla entera se cierra sobre la toma; después, al acercar, la abre.
       const e = suave(Math.min(1, (ahora - fijar.presentaDesde) / 550));
@@ -1116,11 +1119,20 @@ function pintarEscena(ahora) {
   tip.textContent = textoTip;
 }
 
+// Qué se encuadra, con el tipo de foto: "Retrato", "Paisaje · luz naranja", "Taza".
+function nombreToma() {
+  const texto = fijar.descripcion ? fijar.descripcion.texto : '';
+  if (fijar.aviso && fijar.aviso.tipo === 'sinSujeto') return texto;
+  if (fijar.tipo === 'persona') return 'Retrato';
+  if (fijar.tipo === 'paisaje') return texto ? `Paisaje · ${texto}` : 'Paisaje';
+  return texto;
+}
+
 // Píldora arriba del visor mientras está fijado: qué se encuadra y si está listo.
 let pildoraPintada = '';
 function pintarPildora(f) {
   const el = $('pildora');
-  const desc = fijar.descripcion ? fijar.descripcion.texto : '';
+  const desc = nombreToma();
   const estadoP = !f ? '' : f.listo ? 'Listo' : f.apuntando ? 'Apuntá' : f.aviso ? 'Ojo' : 'Encuadrando';
   const clave = f ? `${desc}|${estadoP}` : '';
   if (clave === pildoraPintada) return;

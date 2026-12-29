@@ -382,6 +382,7 @@ function prepararObjetos(objetos, fig = null, interior = false) {
     .filter((o) => {
       if (area(o) <= 0.002) return false;
       if (VIVIENTES.has(o.categoria)) return o.score >= 0.35;
+      if (o.score >= 0.7) return true; // de cerca llena la foto, y es el tema
       if (o.score >= 0.55) return area(o) <= 0.4;
       return o.score >= 0.3 && area(o) <= 0.15 && !FONDOS.has(o.categoria) && fig && picoEn(fig, o) >= 0.35 * fig.pico;
     })
@@ -391,7 +392,8 @@ function prepararObjetos(objetos, fig = null, interior = false) {
       let peso = PESO_CLASE[o.categoria] || 1;
       // EfficientDet-Lite0 ve "personas" en sillas, mochilas y abrigos: con
       // poca confianza un ser vivo no manda (pero igual no se lo corta).
-      if (vivo && o.score < 0.5) peso = Math.min(peso, 0.45);
+      // Si llena la foto es otra cosa: alguien de cerca, que se ve sin cuerpo.
+      if (vivo && o.score < 0.5 && area(o) < 0.2) peso = Math.min(peso, 0.45);
       if (FONDOS.has(o.categoria)) peso = Math.min(peso, 0.4);
       // Cortado en el borde (una persona de fondo al costado): no manda.
       if (tocaBorde(o) && area(o) < 0.25) peso = Math.min(peso, 1) * 0.3;
@@ -532,7 +534,11 @@ export function prepararDatos({ sal, objetos = [], horizonte = null, anchoCampo 
 export function tipoEscena(datos) {
   const p = datos.objetos[0];
   if (p && p.categoria === 'person' && p.score >= 0.5 && (p.h >= 0.3 || area(p) >= 0.05)) return 'persona';
+  // De cerca el detector duda más (le falta cuerpo), pero una caja así de grande no es fondo.
+  if (p && p.categoria === 'person' && p.score >= 0.4 && area(p) >= 0.2) return 'persona';
   if (!p) return 'paisaje';
+  // Algo reconocido que llena la foto es el tema, aunque atrás haya un horizonte (o parezca).
+  if (p.categoria && p.score >= 0.5 && area(p) >= 0.2) return 'objeto';
   if (datos.horizonte && !datos.interior) return 'paisaje';
   return 'objeto';
 }
@@ -756,6 +762,10 @@ export function buscar(datos, estilo, { zoomMax = 2, afuera = 0.25 } = {}) {
   // Paisaje (horizonte y nada de adentro): zoom moderado, hasta ×2; el
   // paisaje es parte de la foto. Detalle se acerca igual, es su gracia.
   if (datos.horizonte && !datos.interior && estilo.extra !== 'textura') zoomMax = Math.min(zoomMax, ZOOM_PAISAJE);
+  // Persona cortada por arriba o por un costado (una mano, media cara): cerrar
+  // la recorta más todavía; a lo sumo un toque.
+  const quien = datos.tipo === 'persona' && datos.objetos[0];
+  if (quien && (quien.y < 0.01 || quien.x < 0.01 || quien.x + quien.w > 0.99)) zoomMax = Math.min(zoomMax, Math.max(1.25, estilo.zoomMin || 1));
   const zooms = ZOOMS.filter((z) => z >= (estilo.zoomMin || 1) - 1e-6 && z <= zoomMax + 1e-6);
   // El zoom máximo de este equipo (p. ej. ×2,16) también se prueba: para un
   // sujeto chico es el que más lo acerca.

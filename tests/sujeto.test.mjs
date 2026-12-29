@@ -4,9 +4,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   mapaSaliencia, reforzarConObjetos, detectarHorizonte, buscarEstilos, prepararDatos, mapaFigura, sujetosPorFigura,
-  manchas, cajaBorrosa, ZOOM_PAISAJE,
+  manchas, cajaBorrosa, ZOOM_PAISAJE, tipoEscena,
 } from '../js/escena.js';
-import { fusionarDetecciones, recortarImagen } from '../js/detector.js';
+import { fusionarDetecciones, recortarImagen, yaEstaClaro } from '../js/detector.js';
 import { describir, conArticulo } from '../js/describir.js';
 import { crearAnalizador } from '../js/analisis.js';
 
@@ -199,4 +199,22 @@ test('objeto: con sujeto confiable el cuadro cierra (lado mayor cerca de la mita
   assert.ok(r.consejo.mostrarSugerencia);
   const lado = Math.max(O.w, O.h) / r.sugerido.caja.w;
   assert.ok(lado >= 0.4 && lado <= 0.7, `el florero ocupa ${(lado * 100).toFixed(0)} % del cuadro`);
+});
+
+test('tipo de escena: de cerca, la persona es persona y el objeto es objeto aunque parezca haber horizonte', () => {
+  const horizonte = { y: 0.5, pendiente: 0, angulo: 0, fuerza: 1 };
+  const con = (o) => tipoEscena({ objetos: o ? [o] : [], horizonte });
+  assert.equal(con({ categoria: 'person', score: 0.46, x: 0, y: 0, w: 0.8, h: 1 }), 'persona');
+  assert.equal(con({ categoria: 'person', score: 0.46, x: 0.4, y: 0.4, w: 0.1, h: 0.2 }), 'paisaje', 'un bulto lejano y dudoso no');
+  assert.equal(con({ categoria: 'sandwich', score: 0.75, x: 0, y: 0, w: 1, h: 0.9 }), 'objeto');
+  assert.equal(con({ categoria: 'boat', score: 0.8, x: 0.4, y: 0.4, w: 0.1, h: 0.1 }), 'paisaje', 'un barquito en el mar es paisaje');
+  assert.equal(con(null), 'paisaje');
+});
+
+test('mosaico: solo se busca más si la imagen entera no muestra un sujeto claro', () => {
+  const claro = (categoria, score, w, h) => yaEstaClaro([{ categoria, score, x: 0, y: 0, w, h }], 320, 427);
+  assert.equal(claro('person', 0.9, 160, 300), true);
+  assert.equal(claro('person', 0.43, 160, 300), false, 'dudoso');
+  assert.equal(claro('cup', 0.8, 20, 25), false, 'chiquito');
+  assert.equal(claro('dining table', 0.9, 300, 200), false, 'un mueble no es el tema');
 });

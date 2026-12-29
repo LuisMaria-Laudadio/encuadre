@@ -49,9 +49,16 @@ async function crear(Clase, archivos, opciones) {
 // EfficientDet-Lite0 ve la imagen a 320 px: una taza o una botella sobre la
 // mesa le quedan de 20 px y las pierde. Por eso, además de la imagen entera,
 // se le pasan cinco recortes al 60 % (las cuatro esquinas y el centro), que el
-// modelo ve agrandados. Solo corre al tocar ✦, así que el costo extra se paga
-// una vez.
-export const MOSAICO = [[0, 0, 1], [0, 0, 0.6], [0.4, 0, 0.6], [0, 0.4, 0.6], [0.4, 0.4, 0.6], [0.2, 0.2, 0.6]];
+// modelo ve agrandados. Solo corre al tocar ✦, y solo si hace falta: si la
+// imagen entera ya muestra algo claro y grande, no se busca más.
+export const MOSAICO = [[0, 0, 1], [0.2, 0.2, 0.6], [0, 0.4, 0.6], [0.4, 0.4, 0.6], [0, 0, 0.6], [0.4, 0, 0.6]];
+const MOSAICO_TOPE = 1200; // ms: en un equipo lento se sigue con los recortes que se alcanzaron a ver
+const DE_FONDO = new Set(['dining table', 'chair', 'couch', 'bed', 'bench', 'tv', 'refrigerator', 'oven', 'sink', 'toilet']);
+
+// ¿La imagen entera ya muestra un sujeto claro? (no un mueble)
+export function yaEstaClaro(detecciones, ancho, alto) {
+  return detecciones.some((d) => d.score >= 0.6 && !DE_FONDO.has(d.categoria) && (d.w * d.h) / (ancho * alto) >= 0.06);
+}
 
 // Recorte (en fracciones fx, fy, lado fs) de una imagen { data, width, height }.
 export function recortarImagen(img, fx, fy, fs) {
@@ -103,8 +110,10 @@ export function fusionarDetecciones(partes, ancho, alto, maximo = 10) {
 // Corre el detector sobre la imagen entera y los recortes, uno por vez.
 // detectarUno(imagen) → Promise<detecciones en píxeles de esa imagen>.
 async function enMosaico(imagen, detectarUno) {
-  const partes = [];
+  const partes = [], t0 = performance.now();
   for (const [fx, fy, fs] of MOSAICO) {
+    if (partes.length === 1 && yaEstaClaro(partes[0].detecciones, imagen.width, imagen.height)) break;
+    if (partes.length && performance.now() - t0 > MOSAICO_TOPE) break;
     const r = fs === 1 ? { data: imagen.data, width: imagen.width, height: imagen.height, x0: 0, y0: 0 } : recortarImagen(imagen, fx, fy, fs);
     const img = fs === 1 ? imagen : new ImageData(r.data, r.width, r.height);
     partes.push({ detecciones: await detectarUno(img), x0: r.x0, y0: r.y0, w: r.width, h: r.height });
