@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   rangoZoom, botonesZoom, escalarCaja, centrada, dentroDelCampo, opticoPara, recorteFoto, espejarRect,
   tamanoSalida, grises, parecido, elegirVersion, magnitudGiro, suavizar, umbralQuieto, ZOOMS_DIGITALES,
+  APUNTAR_MS, decidirApuntado, seguirSuave, cadaLectura, transformFoco, contenida,
 } from '../js/camara.js';
 
 const cerca = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) < eps, `${a} ≠ ${b}`);
@@ -145,4 +146,50 @@ test('quietud: magnitud del giro, suavizado por tiempo y umbral según el zoom',
   assert.ok(Math.abs(a - b) < 0.5 && a < 1.5, `${a} ${b}`);
   assert.equal(umbralQuieto(1), 10);
   assert.ok(umbralQuieto(4) < umbralQuieto(1) && umbralQuieto(100) === 3);
+});
+
+test('apuntar: si falta poco se acerca igual, y después de un rato acepta más; si el sujeto quedaría cortado, sigue pidiendo', () => {
+  const c = (x, y = 0.3) => ({ x, y, w: 0.4, h: 0.4 });
+  assert.equal(decidirApuntado(c(0.3), 0), false); // entra
+  assert.equal(decidirApuntado(c(0.64), 0), false); // se sale un 10 % de la toma
+  assert.equal(decidirApuntado(c(0.70), 0), true); // un 25 %: primero se pide
+  assert.equal(decidirApuntado(c(0.70), APUNTAR_MS - 1), true);
+  assert.equal(decidirApuntado(c(0.70), APUNTAR_MS), false); // y pasado el tope, se acerca
+  assert.equal(decidirApuntado(c(0.80), 60000), true); // la mitad afuera: sería una foto cortada
+  assert.equal(decidirApuntado(c(0.3, -0.1), 0), true); // también hacia arriba
+  assert.equal(decidirApuntado({ x: 0, y: 0, w: 1, h: 1 }, 0), false);
+});
+
+test('seguirSuave: llega al objetivo sin saltos y arranca de cero con otra toma', () => {
+  const obj = { x: 0.5, y: 0.2, w: 0.4, h: 0.4 };
+  let m = seguirSuave(null, { ...obj, x: 0.4 }, 0, 1);
+  cerca(m.x, 0.4);
+  let antes = m.x, mayor = 0;
+  for (let t = 16; t <= 500; t += 16) { m = seguirSuave(m, obj, t, 1); assert.ok(m.x >= antes); mayor = Math.max(mayor, m.x - antes); antes = m.x; }
+  cerca(m.x, 0.5, 1e-3);
+  assert.ok(mayor < 0.03, `avanza parejo, no de golpe: ${mayor}`);
+  cerca(seguirSuave(m, { ...obj, x: 0.1 }, 520, 2).x, 0.1);
+});
+
+test('cadaLectura: donde leer la cámara cuesta, se lee menos seguido', () => {
+  assert.equal(cadaLectura(undefined, 90), 90);
+  assert.equal(cadaLectura(3, 90), 90);
+  assert.equal(cadaLectura(15, 90), 150);
+  assert.equal(cadaLectura(80, 90), 250);
+});
+
+test('transformFoco: el hueco del foco queda pegado a la toma durante todo el zoom', () => {
+  const desde = { x: 0, y: 0, w: 1, h: 1 }, toma = { x: 0.3, y: 0.4, w: 0.4, h: 0.4 }, W = 390, H = 520;
+  const leer = (t) => t.match(/-?[\d.]+(?=px|,|\))/g).map(Number);
+  // Un punto de la escena, como lo pone el video y como lo pone la capa.
+  for (const espejo of [false, true]) for (const v of [desde, { x: 0.15, y: 0.2, w: 0.7, h: 0.7 }, toma]) {
+    const en = (px, u) => { const s = (px - u.x) / u.w; return espejo ? 1 - s : s; };
+    const [tx, ty, , sx, sy] = leer(transformFoco(desde, v, W, H, espejo).replace(',0)', ',0px)'));
+    for (const [px, py] of [[0.3, 0.4], [0.7, 0.8]]) {
+      cerca(en(px, desde) * W * sx + tx, en(px, v) * W, 0.05);
+      cerca(((py - desde.y) / desde.h) * H * sy + ty, ((py - v.y) / v.h) * H, 0.05);
+    }
+  }
+  assert.equal(contenida(toma, desde), true);
+  assert.equal(contenida(desde, toma), false);
 });

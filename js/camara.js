@@ -142,3 +142,52 @@ export function suavizar(antes, v, dt, tau = 120) {
 // Cuánto giro se tolera para decir "quieto": con más zoom, menos (el temblor
 // se amplifica en la foto).
 export const umbralQuieto = (zoom) => Math.max(3, 10 / Math.sqrt(Math.max(1, zoom)));
+
+// ---------- Seguir y apuntar a la toma ----------
+
+export const limitarAlCampo = (c) => ({ x: Math.min(1 - c.w, Math.max(0, c.x)), y: Math.min(1 - c.h, Math.max(0, c.y)), w: c.w, h: c.h });
+
+// Cuánto se sale el cuadro del campo de la cámara (en fracción del campo).
+export function desvio(c) {
+  const m = limitarAlCampo(c);
+  return Math.max(Math.abs(c.x - m.x), Math.abs(c.y - m.y));
+}
+
+// ¿Hace falta que la persona mueva el celular para que la toma entre en el
+// campo? `ms`: hace cuánto que se le está pidiendo. Lo que falta se mide en
+// partes de la toma: si es poco, conviene acercarse igual al borde del campo
+// (el corrimiento casi no se nota) antes que dejar la app esperando. Pasado
+// APUNTAR_MS se acepta bastante más. Si falta más de un tercio, el sujeto
+// quedaría cortado: se sigue pidiendo.
+export const APUNTAR_MS = 1200;
+export function decidirApuntado(c, ms) {
+  const m = limitarAlCampo(c);
+  const falta = Math.max(Math.abs(c.x - m.x) / c.w, Math.abs(c.y - m.y) / c.h);
+  return falta > (ms >= APUNTAR_MS ? 0.33 : 0.12);
+}
+
+// El cuadro que se muestra: va hacia el objetivo de a poco en cada cuadro de
+// pantalla (el seguimiento lo mide unas 11 veces por segundo, y dibujarlo tal
+// cual lo haría avanzar a saltos). Otra `epoca` = otra toma: arranca de cero.
+export function seguirSuave(antes, objetivo, ahora, epoca, tau = 60) {
+  if (!antes || antes.epoca !== epoca) return { ...objetivo, t: ahora, epoca };
+  const k = 1 - Math.exp(-Math.max(0, ahora - antes.t) / tau);
+  return { ...objetivo, x: antes.x + (objetivo.x - antes.x) * k, y: antes.y + (objetivo.y - antes.y) * k, t: ahora, epoca };
+}
+
+// Cada cuánto leer un cuadro de la cámara: leerlo frena el hilo de la interfaz,
+// así que en un teléfono donde cuesta se lee menos seguido (hasta un 10 % del tiempo).
+export const cadaLectura = (costo, minimo) => Math.min(250, Math.max(minimo, (costo || 0) * 10));
+
+// ¿`a` está adentro de `b`?
+export const contenida = (a, b, e = 1e-3) => a.x >= b.x - e && a.y >= b.y - e && a.x + a.w <= b.x + b.w + e && a.y + a.h <= b.y + b.h + e;
+
+// Transformación CSS (origen 0 0) para que una capa dibujada con la vista
+// `desde` acompañe al video cuando la vista pasa a ser `v`.
+export function transformFoco(desde, v, ancho, alto, espejo = false) {
+  const sx = desde.w / v.w, sy = desde.h / v.h;
+  let x = (desde.x - v.x) / v.w;
+  if (espejo) x = 1 - sx - x;
+  const y = (desde.y - v.y) / v.h;
+  return `translate3d(${(x * ancho).toFixed(2)}px,${(y * alto).toFixed(2)}px,0) scale(${sx.toFixed(5)},${sy.toFixed(5)})`;
+}
