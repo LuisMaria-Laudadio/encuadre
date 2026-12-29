@@ -454,17 +454,30 @@ function colocarVista() {
   el.style.transform = t;
 }
 
-// Animación por tiempo (no por cuadro): tarda lo mismo en un celular lento.
-let ultimoCuadro = 0;
+// Animación de zoom por tiempo (no por cuadro): tarda lo mismo en un celular
+// lento. Arranca y frena suave, y el tamaño cambia en escala logarítmica para
+// que el acercamiento se sienta parejo, como el zoom de la cámara del iPhone.
+let animacion = null;
+const suave = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+function duracionZoom(a, b) {
+  const salto = Math.abs(Math.log2(b.w / a.w));
+  const corrimiento = Math.hypot(b.x + b.w / 2 - a.x - a.w / 2, b.y + b.h / 2 - a.y - a.h / 2);
+  return Math.min(1600, Math.max(450, 900 * salto + 700 * corrimiento + (salto > 0.05 ? 500 : 250)));
+}
 function animarVista(ahora) {
-  const dt = Math.min(200, ultimoCuadro ? ahora - ultimoCuadro : 16);
-  ultimoCuadro = ahora;
-  if (!vistaMeta) return;
-  const k = 1 - Math.exp(-dt / 90);
-  for (const p of ['x', 'y', 'w', 'h']) vista[p] += (vistaMeta[p] - vista[p]) * k;
+  if (!vistaMeta) { animacion = null; return; }
+  if (!animacion || animacion.meta !== vistaMeta) {
+    animacion = { desde: { ...vista }, meta: vistaMeta, t0: ahora, dur: duracionZoom(vista, vistaMeta) };
+  }
+  const { desde: a, meta: b, t0, dur } = animacion;
+  const t = Math.min(1, (ahora - t0) / dur), e = suave(t);
+  const w = a.w * Math.pow(b.w / a.w, e), h = a.h * Math.pow(b.h / a.h, e);
+  const cx = a.x + a.w / 2 + (b.x + b.w / 2 - a.x - a.w / 2) * e;
+  const cy = a.y + a.h / 2 + (b.y + b.h / 2 - a.y - a.h / 2) * e;
+  vista = { x: cx - w / 2, y: cy - h / 2, w, h };
   escena.sucio = true;
-  if (Math.abs(vista.w - vistaMeta.w) < 0.002 && Math.abs(vista.x - vistaMeta.x) < 0.002 && Math.abs(vista.y - vistaMeta.y) < 0.002) {
-    vista = { ...vistaMeta }; vistaMeta = null; pintarZooms();
+  if (t >= 1) {
+    vista = { ...vistaMeta }; vistaMeta = null; animacion = null; pintarZooms();
     escena.pedirVista = true; // el consejo depende de la vista: recalcularlo ya
   }
 }
@@ -558,7 +571,7 @@ function aCampo(u, v) {
 
 const lt = document.createElement('canvas');
 const ct = lt.getContext('2d', { willReadFrequently: true });
-const RASTREO_ANCHO = 96, CADA_RASTREO = 45;
+const RASTREO_ANCHO = 80, CADA_RASTREO = 90;
 const fijar = { fase: 'libre', desde: 0, caja: null, base: null, objetivo: null, arrastre: null, ultimaInteraccion: 0, ultimoRastreo: 0, pedidoDesde: 0, apuntando: false, lente: false, epoca: 0, pedido: 0 };
 
 function cambiarFase(fase) {
@@ -664,6 +677,23 @@ async function fijarCuadro() {
   if (fijar.fase !== 'fijando' || id !== fijar.pedido || estado.modo !== 'escena') return;
   fijar.caja = caja; fijar.base = { ...caja }; fijar.objetivo = { ...caja };
   analista.reiniciarRastreo(); fijar.epoca++;
+  // Primero se muestra el cuadro sobre la vista entera, con su nombre, para
+  // que se vea qué eligió; recién después se acerca (o antes, si se toca).
+  // Si el cuadro es la vista entera (sin sujeto o ya está bien), no hay nada que mostrar.
+  const sinZoom = caja.w >= vista.w * 0.95 && desvio(caja) < 0.01;
+  fijar.presentarHasta = sinZoom ? 0 : performance.now() + PRESENTAR_MS;
+  fijar.entrado = false;
+  fijar.apuntando = false;
+  cambiarFase('fijado');
+  if (sinZoom) entrarAlCuadro();
+}
+
+const PRESENTAR_MS = 2000;
+// Pasada la presentación: el zoom al cuadro (o la guía para apuntar).
+async function entrarAlCuadro() {
+  if (fijar.fase !== 'fijado' || fijar.entrado) return;
+  fijar.entrado = true;
+  const id = fijar.pedido, caja = fijar.objetivo;
   // Con lente: la parte centrada del zoom la hace la lente (más resolución),
   // el resto el digital. Si el cuadro se sale aun así, se apunta sin cambiar de lente.
   let z = optico.actual;
@@ -672,11 +702,13 @@ async function fijarCuadro() {
   // la vista queda abierta y se marca hacia dónde mover el celular.
   fijar.apuntando = desvio(escalarCaja(caja, z / optico.actual)) > 0.03;
   if (fijar.apuntando || z === optico.actual) {
-    vistaMeta = fijar.apuntando ? { x: 0, y: 0, w: 1, h: 1 } : limitarAlCampo(caja);
-    cambiarFase('fijado');
+    const meta = fijar.apuntando ? { x: 0, y: 0, w: 1, h: 1 } : limitarAlCampo(caja);
+    // Casi igual a lo que ya se ve: sin animación.
+    const igual = Math.abs(meta.w - vista.w) < 0.02 && Math.abs(meta.x - vista.x) < 0.01 && Math.abs(meta.y - vista.y) < 0.01;
+    if (igual) { vista = meta; vistaMeta = null; pintarZooms(); } else vistaMeta = meta;
+    escena.sucio = true;
     return;
   }
-  cambiarFase('fijado');
   fijar.lente = true; // sin seguimiento mientras cambia la lente
   try {
     const vigente = await irALente(z);
@@ -688,7 +720,7 @@ async function fijarCuadro() {
 // ---------- Lente (zoom óptico) ----------
 
 // Espera a que termine la animación de la vista (o a que otro pedido la reemplace).
-async function finDeVista(id, tope = 900) {
+async function finDeVista(id, tope = 2000) {
   const t0 = performance.now();
   while (vistaMeta && id === optico.pedido && performance.now() - t0 < tope) await espera(16);
 }
@@ -849,6 +881,8 @@ function puntoToque(e) {
 }
 lc.addEventListener('pointerdown', (e) => {
   if (estado.modo !== 'escena') return;
+  // Tocar mientras se muestra el cuadro: acercarse ya.
+  if (fijar.fase === 'fijado' && !fijar.entrado) { fijar.presentarHasta = 0; return; }
   if (fijar.fase !== 'ajustando' || !fijar.caja) return;
   const p = puntoToque(e), d = aVista(fijar.caja);
   const esquina = posEsquina(d);
@@ -894,12 +928,19 @@ function cicloFijar(ahora) {
   } else if (fijar.fase === 'ajustando') {
     if (!fijar.arrastre && ahora - fijar.ultimaInteraccion > 6000) fijarCuadro();
     escena.sucio = true;
-  } else if (fijar.fase === 'fijado') { rastrear(ahora); seguirObjetivo(Math.min(100, ahora - (fijar.ultimoCuadro || ahora))); }
+  } else if (fijar.fase === 'fijado') {
+    rastrear(ahora);
+    if (!fijar.entrado) {
+      escena.sucio = true; // el cuadro acompaña la escena
+      if (ahora >= fijar.presentarHasta) entrarAlCuadro();
+    } else seguirObjetivo(Math.min(100, ahora - (fijar.ultimoCuadro || ahora)));
+  }
   fijar.ultimoCuadro = ahora;
 }
 
 // Consejo mientras está fijado: hacia dónde mover el celular, o listo.
 function consejoFijado() {
+  if (!fijar.entrado) return { texto: 'Esta es tu toma · tocá para acercarte ya', listo: false, apuntando: false, presentando: true };
   const o = fijar.objetivo, m = limitarAlCampo(o);
   if (fijar.apuntando) {
     const dx = o.x - m.x, dy = o.y - m.y, partes = [];
@@ -1016,6 +1057,11 @@ function pintarEscena(ahora) {
   }
   if (fase === 'fijado' && fijar.objetivo) {
     const f = consejoFijado();
+    // Presentando: el cuadro elegido sobre la vista entera, con su nombre.
+    if (f.presentando) {
+      const d = aVista(fijar.objetivo);
+      dibujarSugerencia(cc, W, H, d, fijar.descripcion ? fijar.descripcion.texto : '');
+    }
     // Apuntando: el cuadro donde quedó, con su nombre, y el camino desde la mira.
     if (f.apuntando) {
       const d = aVista(fijar.objetivo);
@@ -1023,7 +1069,7 @@ function pintarEscena(ahora) {
       dibujarCamino(cc, W, H, d);
       escena.sucio = true; // la línea punteada avanza
     }
-    dibujarMira(cc, W, H, f.listo);
+    if (!f.presentando) dibujarMira(cc, W, H, f.listo);
   }
   dibujarNivel(cc, W, H, estado.nivel);
   if (progreso > 0) { cc.fillStyle = COLOR.listo; cc.fillRect(0, H - 4 * dpr, W * Math.min(1, progreso), 4 * dpr); }
@@ -1046,7 +1092,7 @@ let pildoraPintada = '';
 function pintarPildora(f) {
   const el = $('pildora');
   const desc = fijar.descripcion ? fijar.descripcion.texto : '';
-  const estadoP = !f ? '' : f.listo ? 'Listo' : f.apuntando ? 'Apuntá' : f.aviso ? 'Ojo' : 'Encuadrando';
+  const estadoP = !f ? '' : f.listo ? 'Listo' : f.presentando ? 'Tu toma' : f.apuntando ? 'Apuntá' : f.aviso ? 'Ojo' : 'Encuadrando';
   const clave = f ? `${desc}|${estadoP}` : '';
   if (clave === pildoraPintada) return;
   pildoraPintada = clave;
