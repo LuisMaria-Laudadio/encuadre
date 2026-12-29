@@ -6,24 +6,40 @@
 // coordenadas 0..1 del campo, la vista actual y el estilo elegido.
 // Salida: datos simples (se pueden mandar por postMessage).
 
-import { mapaSaliencia, reforzarConObjetos, detectarHorizonte, buscarEstilos, estabilizar, puntuar, consejoEscena, refinarCaja, ESTILOS } from './escena.js';
+import { mapaSaliencia, reforzarConObjetos, detectarHorizonte, buscarEstilos, estabilizar, puntuar, consejoEscena, refinarCaja, ESTILOS, NOMBRES } from './escena.js';
 import { sugerirPreset } from './presets.js';
 import { describir } from './describir.js';
 
 const simple = (m) => (m ? { caja: m.caja, total: m.total, fuera: m.fuera || 0 } : null);
 
+// Mesa (o escritorio) donde está apoyado el sujeto: una "mesa" detectada
+// (aunque el detector dude) que contiene el pie del sujeto.
+function apoyo(caja, objetos) {
+  const px = caja.x + caja.w / 2, py = caja.y + caja.h;
+  const mesa = objetos.find((o) => o.categoria === 'dining table' && o.score >= 0.3
+    && px >= o.x && px <= o.x + o.w && py >= o.y && py <= o.y + o.h + 0.03);
+  return mesa ? 'la mesa' : null;
+}
+
 // Sujeto de un recorte en forma simple, con nombre solo si el detector está seguro.
-function sujetoDe(m) {
+// crudos: los objetos tal como vinieron del detector (para saber si hay una mesa).
+function sujetoDe(m, crudos = [], interior = false) {
   const s = m && m.sujeto;
   if (!s) return null;
   const p = m.principal;
-  return { caja: s.caja, nombre: p && p.score >= 0.6 && s.miembros && s.miembros.includes(p) ? p.nombre : null };
+  // Adentro, una cosa chica se nombra aunque el detector dude un poco (taza,
+  // botella): lo peor que pasa es llamar "taza" a un mate.
+  const umbral = interior && p && !p.vivo ? 0.4 : 0.6;
+  const nombre = p && !p.mancha && p.score >= umbral && s.miembros && s.miembros.includes(p) ? p.nombre || NOMBRES[p.categoria] || null : null;
+  // Una cosa concreta: un objeto detectado (no una persona) o una mancha compacta.
+  const objeto = !!p && interior && (p.mancha || !p.vivo) && s.caja.w * s.caja.h < 0.15;
+  return { caja: s.caja, nombre, objeto, sobre: p && p.categoria !== 'dining table' ? apoyo(s.caja, crudos) : null };
 }
 
 export function crearAnalizador() {
   let horizonte = null, sinHorizonte = 0;
   let sugeridos = {};
-  let ultimo = null; // último análisis completo: { res, sal }
+  let ultimo = null; // último análisis completo: { res, sal, rgba, w, h, objetos }
 
   function reiniciar() { horizonte = null; sinHorizonte = 0; sugeridos = {}; ultimo = null; }
 
@@ -45,13 +61,13 @@ export function crearAnalizador() {
     if (refinar) {
       if (!ultimo) return { refinada: null };
       const m = refinarCaja(ultimo.res.datos, ESTILOS[estilo] || ESTILOS.recomendado, refinar, { afuera });
-      const descripcion = describir(ultimo.rgba, ultimo.w, ultimo.h, { sujeto: sujetoDe(m), horizonte, estilo, cuadro: m.caja });
+      const descripcion = describir(ultimo.rgba, ultimo.w, ultimo.h, { sujeto: sujetoDe(m, ultimo.objetos, ultimo.res.datos.interior), horizonte, estilo, cuadro: m.caja });
       return { refinada: { caja: m.caja, total: m.total, fuera: m.fuera || 0 }, descripcion };
     }
     if (rgba) {
       const sal = reforzarConObjetos(mapaSaliencia(rgba, w, h), objetos);
       seguirHorizonte(detectarHorizonte(rgba, w, h), suavizar);
-      ultimo = { sal, res: buscarEstilos({ sal, objetos, horizonte, vista, zoomMax, afuera, anchoCampo }), rgba: new Uint8ClampedArray(rgba), w, h };
+      ultimo = { sal, res: buscarEstilos({ sal, objetos, horizonte, vista, zoomMax, afuera, anchoCampo }), rgba: new Uint8ClampedArray(rgba), w, h, objetos };
     } else if (!ultimo) return null;
     const { sal, res } = ultimo;
     if (!rgba) res.actual = { caja: vista, ...puntuar(vista, res.datos, ESTILOS.recomendado) };
@@ -77,10 +93,18 @@ export function crearAnalizador() {
 
     const estilos = {};
     for (const [k, m] of Object.entries(sugeridos)) estilos[k] = simple(m);
-    if (consejo.nombre && res.objetos[0] && res.objetos[0].score < 0.6) consejo.nombre = null;
+    if (consejo.nombre && res.objetos[0] && !(res.objetos[0].score >= 0.6)) consejo.nombre = null;
+    // La descripción habla de lo que queda en el cuadro que se va a mostrar.
+    const conCuadro = sugerido && consejo.mostrarSugerencia;
+    const sujeto = (conCuadro && sujetoDe(sugerido, ultimo.objetos, res.datos.interior)) || sujetoDe(res.actual, ultimo.objetos, res.datos.interior);
     return {
-      objetos: res.objetos.map(({ x, y, w: ow, h: oh, nombre, categoria, vivo, score }) => ({ x, y, w: ow, h: oh, nombre: score >= 0.6 ? nombre : null, categoria, vivo, score })),
-      descripcion: describir(ultimo.rgba, ultimo.w, ultimo.h, { sujeto: sujetoDe(sugerido) || sujetoDe(res.actual), horizonte, estilo: id }),
+      // Solo lo que reconoció el detector (las manchas son internas del motor).
+      objetos: res.objetos.filter((o) => !o.mancha).map(({ x, y, w: ow, h: oh, nombre, categoria, vivo, score }) => ({ x, y, w: ow, h: oh, nombre: score >= 0.6 ? nombre : null, categoria, vivo, score })),
+      // El sujeto elegido (objeto o mancha) y su nombre, para marcarlo en la vista.
+      sujeto: sujeto ? { caja: sujeto.caja, nombre: sujeto.nombre } : null,
+      descripcion: describir(ultimo.rgba, ultimo.w, ultimo.h, { sujeto, horizonte, estilo: id, cuadro: conCuadro ? sugerido.caja : vista }),
+      // Tipo de escena: 'persona', 'objeto' o 'paisaje' (cambia cómo se encuadra).
+      tipo: res.datos.tipo || 'paisaje',
       horizonte, estilo: id, sugerido: simple(sugerido), estilos, disponibles: res.disponibles, consejo,
       preset: sugerirPreset(sal.color), brillo: sal.brillo, vista, ms: Date.now() - t0,
     };

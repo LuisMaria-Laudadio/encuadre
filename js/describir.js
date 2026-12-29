@@ -77,7 +77,22 @@ function recortar(a, b) {
   return x1 > x && y1 > y ? { x, y, w: x1 - x, h: y1 - y } : null;
 }
 
-// sujeto: { caja, nombre? }  horizonte: { y } o null  estilo: id del estilo.
+// Sustantivos femeninos de los nombres del detector (escena.js, NOMBRES).
+const FEMENINOS = new Set(['persona', 'oveja', 'vaca', 'cebra', 'jirafa', 'bici', 'moto', 'planta', 'taza', 'botella', 'copa', 'silla',
+  'mesa', 'cama', 'notebook', 'torta', 'pizza', 'dona', 'manzana', 'banana', 'naranja', 'tele', 'mochila', 'cartera', 'tijera',
+  'bacha', 'heladera', 'tabla de surf', 'raqueta', 'corbata', 'valija', 'cuchara', 'zanahoria', 'pelota']);
+const PLURALES = new Set(['esquíes']);
+// "la taza", "el auto", "los esquíes".
+export function conArticulo(nombre) {
+  if (PLURALES.has(nombre)) return `los ${nombre}`;
+  return `${FEMENINOS.has(nombre) ? 'la' : 'el'} ${nombre}`;
+}
+// "del auto", "de la taza".
+const deEl = (frase) => frase.replace(/^el /, 'del ').replace(/^(la|los|las) /, 'de $1 ');
+
+// sujeto: { caja, nombre?, sobre?, objeto? }  horizonte: { y } o null  estilo: id del estilo.
+// sobre: dónde está apoyado ("la mesa"). objeto: es una cosa concreta (un
+// objeto detectado o una mancha compacta), no una luz o una zona.
 // Qué parte del cuadro ocupa el sujeto (0 a 1).
 function ocupa(sujeto, cuadro) {
   const ix = Math.max(0, Math.min(sujeto.x + sujeto.w, cuadro.x + cuadro.w) - Math.max(sujeto.x, cuadro.x));
@@ -96,7 +111,9 @@ export function describir(rgba, w, h, { sujeto, horizonte = null, estilo = 'reco
   const cs = colorMedio(rgba, w, h, caja);
   const fondo = colorMedio(rgba, w, h, marco);
   if (!cs || !fondo) return null;
-  const dominantes = coloresDominantes(rgba, w, h, caja);
+  // De un objeto se mira el centro de su caja: los bordes son la mesa o la pared.
+  const nucleo = sujeto.objeto ? { x: caja.x + caja.w / 4, y: caja.y + caja.h / 4, w: caja.w / 2, h: caja.h / 2 } : caja;
+  const dominantes = coloresDominantes(rgba, w, h, nucleo);
   const col = dominantes[0] || nombreColor(cs);
   // Cielo: lo que está arriba del horizonte, o la franja de arriba.
   const yh = horizonte ? Math.max(0.05, Math.min(0.9, horizonte.y)) : 0.22;
@@ -106,24 +123,39 @@ export function describir(rgba, w, h, { sujeto, horizonte = null, estilo = 'reco
   const silueta = luz(cs) < luz(fondo) - 0.18;
   const brilla = luz(cs) > luz(fondo) + 0.12;
 
+  const genero = (n) => (FEMENINOS.has(n) ? col.fem : PLURALES.has(n) ? col.pl : col.masc);
+  const sobre = sujeto.sobre ? ` sobre ${sujeto.sobre}` : '';
+  // Un objeto suelto (sin nombre): "objeto rojo", salvo que sea una luz o una silueta.
+  const objeto = !sujeto.nombre && sujeto.objeto && !silueta;
   let texto;
-  if (sujeto.nombre) texto = silueta ? `${sujeto.nombre} a contraluz` : `${sujeto.nombre} en tonos ${col.pl}`;
+  // En algo chico el color se mezcla con la mesa: mejor solo el nombre.
+  const conColor = caja.w * caja.h >= 0.02;
+  if (sujeto.nombre) texto = silueta ? `${sujeto.nombre} a contraluz` : sobre || !conColor ? `${sujeto.nombre}${sobre}` : `${sujeto.nombre} ${genero(sujeto.nombre)}`;
+  else if (objeto) texto = `objeto ${col.masc}${sobre}`;
   else if (silueta) texto = 'silueta a contraluz';
   else if (brilla) texto = `luz ${col.fem}`;
   else texto = `detalles ${dominantes.length > 1 ? `${col.pl} y ${dominantes[1].pl}` : col.pl}`;
 
-  const corto = sujeto.nombre ? `el ${sujeto.nombre}` : silueta ? 'la silueta' : brilla ? `la luz ${col.calido ? 'cálida' : col.fem}` : 'los detalles';
+  const corto = sujeto.nombre ? conArticulo(sujeto.nombre) : objeto ? `el objeto ${col.masc}` : silueta ? 'la silueta' : brilla ? `la luz ${col.calido ? 'cálida' : col.fem}` : 'los detalles';
+  const plural = /^(los|las) /.test(corto);
+  // Cuánto ocupa el sujeto en el cuadro fijado y cuánto zoom tiene el cuadro.
+  const parte = cuadro ? ocupa(caja, marco) : 0;
+  const cerrado = cuadro && cuadro.w <= 0.62;
   // Sujeto chico en el cuadro fijado: el cuadro ya es el mejor que se puede
   // (pedir "cerrá más" contradice el "Listo"), así que se aprovecha el aire.
-  const chico = cuadro && estilo !== 'minimalista' && estilo !== 'detalle' && ocupa(caja, marco) < 0.07;
+  const chico = cuadro && estilo !== 'minimalista' && estilo !== 'detalle' && parte < 0.07 && !cerrado;
+  // Interior (algo apoyado, o un objeto suelto): el consejo habla del objeto, no del "cielo".
+  const adentro = !!(sujeto.sobre || objeto || (sujeto.nombre && !horizonte));
   let consejo;
-  if (chico) consejo = `Dejá aire alrededor ${/^el /.test(corto) ? corto.replace(/^el /, 'del ') : `de ${corto}`}: el espacio también cuenta`;
+  if (chico) consejo = `Dejá aire alrededor ${deEl(corto)}: el espacio también cuenta`;
   else if (estilo === 'minimalista') consejo = 'Dejá aire alrededor: el espacio vacío también cuenta';
   else if (estilo === 'simetrico') consejo = 'Alineá el eje al centro y mantené el celular derecho';
   else if (estilo === 'detalle') consejo = 'Acercate a la textura y dejá afuera lo que distraiga';
+  else if (cerrado && (sujeto.nombre || objeto)) consejo = `Cerrá sobre ${corto} y dejá afuera lo que sobra`;
+  else if (adentro) consejo = `Poné ${corto} en un tercio y dejá que respire`;
   else if (silueta && cielo) consejo = `Medí la luz en el cielo ${cielo.masc}: la silueta queda negra y limpia`;
   else if (col.calido && cielo && cielo.calido === false) consejo = `Encuadrá ${corto} contra el cielo ${cielo.masc}: cálido contra frío`;
   else if (cielo && cielo.masc !== col.masc) consejo = `Encuadrá ${corto} contra el cielo ${cielo.masc}`;
-  else consejo = `Dejá que ${corto} ${/^(los|las) /.test(corto) ? 'manden' : 'mande'} en la foto`;
+  else consejo = `Dejá que ${corto} ${plural ? 'manden' : 'mande'} en la foto`;
   return { texto, consejo, color: col.masc, cielo: cielo ? cielo.masc : null };
 }

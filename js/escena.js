@@ -96,7 +96,90 @@ export function mapaSaliencia(rgba, w, h) {
   const mapa = new Float32Array(n);
   for (let i = 0; i < n; i++) { const s = 0.65 * color[i] + 0.35 * det[i]; mapa[i] = s * s; }
   const { relieve, confianza } = relieveEnFranjas(L, A, B, w, h);
-  return { mapa: normalizar(mapa), w, h, brillo, luma: L, detalle: detalleCrudo, color: color0, relieve, confianza };
+  const entorno = centroEntorno(L, A, B, w, h);
+  return { mapa: normalizar(mapa), w, h, brillo, luma: L, detalle: detalleCrudo, color: color0, relieve, confianza, entorno };
+}
+
+// Desenfoque de caja separable de radio r: cuesta lo mismo con cualquier
+// radio (sumas corridas). Tres pasadas se parecen a una gaussiana. Los bordes
+// repiten el último píxel.
+export function cajaBorrosa(a, w, h, r, pasadas = 3) {
+  let src = Float32Array.from(a), tmp = new Float32Array(a.length);
+  const k = 2 * r + 1;
+  for (let p = 0; p < pasadas; p++) {
+    for (let y = 0; y < h; y++) {
+      const f = y * w;
+      let s = 0;
+      for (let d = -r; d <= r; d++) s += src[f + Math.min(w - 1, Math.max(0, d))];
+      for (let x = 0; x < w; x++) {
+        tmp[f + x] = s / k;
+        s += src[f + Math.min(w - 1, x + r + 1)] - src[f + Math.max(0, x - r)];
+      }
+    }
+    for (let x = 0; x < w; x++) {
+      let s = 0;
+      for (let d = -r; d <= r; d++) s += tmp[Math.min(h - 1, Math.max(0, d)) * w + x];
+      for (let y = 0; y < h; y++) {
+        src[y * w + x] = s / k;
+        s += tmp[Math.min(h - 1, y + r + 1) * w + x] - tmp[Math.max(0, y - r) * w + x];
+      }
+    }
+  }
+  return src;
+}
+
+// Saliencia centro-entorno: cuánto se aparta cada punto del color de su
+// alrededor, no de la media de toda la escena. Con medio cielo y medio pasto
+// ninguna de las dos mitades "se despega", y una taza sobre la mesa sí. Dos
+// escalas de entorno (chica y mediana) para objetos de distintos tamaños.
+// En unidades de color (sin normalizar): sirve para comparar entre escenas.
+export function centroEntorno(L, A, B, w, h) {
+  const rc = Math.max(1, Math.round(w / 64)), r1 = Math.max(2, Math.round(w / 14)), r2 = Math.max(4, Math.round(w / 7));
+  const canales = [L, A, B];
+  const c = canales.map((C) => cajaBorrosa(C, w, h, rc, 1));
+  const s1 = canales.map((C) => cajaBorrosa(C, w, h, r1));
+  const s2 = canales.map((C) => cajaBorrosa(C, w, h, r2));
+  const d = new Float32Array(w * h);
+  for (let i = 0; i < d.length; i++) {
+    const a = Math.hypot(c[0][i] - s1[0][i], 1.4 * (c[1][i] - s1[1][i]), c[2][i] - s1[2][i]);
+    const b = Math.hypot(c[0][i] - s2[0][i], 1.4 * (c[1][i] - s2[1][i]), c[2][i] - s2[2][i]);
+    d[i] = 0.5 * (a + b);
+  }
+  return d;
+}
+
+// Manchas del mapa centro-entorno: regiones conexas que se despegan de su
+// alrededor. Cada una con su caja (0..1), su contraste medio y si toca el
+// borde del campo. Son los candidatos a sujeto cuando el detector no reconoce
+// nada (un mate, unas llaves, una roca).
+export function manchas(entorno, w, h, { minimo = 0.07 } = {}) {
+  let max = 0;
+  for (const v of entorno) if (v > max) max = v;
+  const umbral = Math.max(minimo, 0.42 * max);
+  const visto = new Uint8Array(w * h), lista = [], cola = new Int32Array(w * h);
+  for (let i0 = 0; i0 < w * h; i0++) {
+    if (visto[i0] || entorno[i0] < umbral) continue;
+    let ini = 0, fin = 0, x0 = w, y0 = h, x1 = -1, y1 = -1, n = 0, s = 0, pico = 0;
+    cola[fin++] = i0; visto[i0] = 1;
+    while (ini < fin) {
+      const i = cola[ini++], x = i % w, y = (i - x) / w, v = entorno[i];
+      n++; s += v; if (v > pico) pico = v;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+        const j = yy * w + xx;
+        if (!visto[j] && entorno[j] >= umbral) { visto[j] = 1; cola[fin++] = j; }
+      }
+    }
+    if (n < 3) continue;
+    // La caja se agranda una celda: el umbral se queda con el núcleo de la mancha.
+    const ax0 = Math.max(0, x0 - 1), ay0 = Math.max(0, y0 - 1), ax1 = Math.min(w - 1, x1 + 1), ay1 = Math.min(h - 1, y1 + 1);
+    const caja = { x: ax0 / w, y: ay0 / h, w: (ax1 + 1 - ax0) / w, h: (ay1 + 1 - ay0) / h };
+    const bordes = (x0 === 0) + (y0 === 0) + (x1 === w - 1) + (y1 === h - 1);
+    lista.push({ caja, contraste: s / n, pico, celdas: n, llenado: n / ((x1 + 1 - x0) * (y1 + 1 - y0)), bordes });
+  }
+  return lista;
 }
 
 const mediana = (a) => { const s = Float32Array.from(a).sort(); return s[s.length >> 1]; };
@@ -247,16 +330,116 @@ function interseccion(a, b) {
 export const iou = (a, b) => { const i = area(interseccion(a, b)); return i / (area(a) + area(b) - i || 1); };
 const gauss = (d, s) => Math.exp(-(d * d) / (2 * s * s));
 
-function prepararObjetos(objetos) {
+// Muebles y fondos: pueden estar en la foto, pero casi nunca son "el sujeto".
+const FONDOS = new Set(['dining table', 'chair', 'couch', 'bed', 'bench', 'refrigerator', 'oven', 'sink', 'toilet', 'tv']);
+// Cosas de adentro: si el detector ve alguna (aunque dude), es un interior.
+const INTERIOR = new Set(['chair', 'couch', 'bed', 'dining table', 'tv', 'laptop', 'mouse', 'remote', 'keyboard', 'cell phone', 'microwave',
+  'oven', 'toaster', 'sink', 'refrigerator', 'book', 'clock', 'vase', 'cup', 'bottle', 'wine glass', 'bowl', 'potted plant', 'backpack', 'handbag', 'scissors']);
+// Toca el borde del campo: lo más probable es que siga afuera (cortado).
+const tocaBorde = (o, m = 0.012) => o.x < m || o.y < m || o.x + o.w > 1 - m || o.y + o.h > 1 - m;
+
+// Valor medio de un mapa (por su integral) adentro de una caja.
+const mediaEn = (int, fig, r) => { const a = area(r) * fig.w * fig.h; return a > 1e-6 ? sumaRect(int, r.x, r.y, r.x + r.w, r.y + r.h) / a : 0; };
+// Lo más alto del mapa de figura adentro de una caja (0 si no hay mapa).
+function picoEn(fig, r) {
+  if (!fig) return 0;
+  let m = 0;
+  const x0 = Math.max(0, Math.floor(r.x * fig.w)), x1 = Math.min(fig.w, Math.ceil((r.x + r.w) * fig.w));
+  const y0 = Math.max(0, Math.floor(r.y * fig.h)), y1 = Math.min(fig.h, Math.ceil((r.y + r.h) * fig.h));
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) m = Math.max(m, fig.mapa[y * fig.w + x]);
+  return m;
+}
+// Más clara y más texturada que su alrededor: una ventana, una pantalla o
+// una lámpara, no un objeto (el sol es claro pero liso).
+function pareceVentana(fig, r) {
+  // Algo chico (una taza blanca) también es más claro y con bordes adentro: no cuenta.
+  if (!fig || !fig.intLuma || !fig.intDet || area(r) < 0.015) return false;
+  const claro = mediaEn(fig.intLuma, fig, r) - anillo(fig.intLuma, fig, r);
+  const textura = mediaEn(fig.intDet, fig, r) / Math.max(1e-4, anillo(fig.intDet, fig, r));
+  return claro > 0.08 && textura > 1.1;
+}
+
+// Anillo alrededor de una caja (del ancho de la mitad de su lado mayor).
+function anillo(int, fig, r) {
+  const e = 0.5 * Math.max(r.w, r.h) + 0.02;
+  const R = { x: Math.max(0, r.x - e), y: Math.max(0, r.y - e) };
+  R.w = Math.min(1, r.x + r.w + e) - R.x; R.h = Math.min(1, r.y + r.h + e) - R.y;
+  const a = (area(R) - area(r)) * fig.w * fig.h;
+  return a > 1e-6 ? (sumaRect(int, R.x, R.y, R.x + R.w, R.y + R.h) - sumaRect(int, r.x, r.y, r.x + r.w, r.y + r.h)) / a : 0;
+}
+
+// Objetos detectados que cuentan para el encuadre, el más importante primero.
+// imp = cuánto "manda" en la foto: confianza, tamaño y clase. Se baja a lo que
+// es fondo (mesa, silla, sillón) y a lo que toca el borde (una persona cortada
+// al costado no es el sujeto; meterla entera tampoco se puede).
+function prepararObjetos(objetos, fig = null, interior = false) {
   const lista = objetos
     // En paisajes el detector inventa bastante (un velero "avión", una montaña
     // entera "avión", una flor "torta"): a lo que no es un ser vivo se le
     // exige más confianza y que no ocupe media foto (eso es fondo, no sujeto).
-    .filter((o) => area(o) > 0.002 && (VIVIENTES.has(o.categoria) ? o.score >= 0.35 : o.score >= 0.55 && area(o) <= 0.4))
-    .map((o) => ({ ...o, vivo: VIVIENTES.has(o.categoria), imp: o.score * Math.sqrt(area(o)) * (PESO_CLASE[o.categoria] || 1) }))
+    // Una detección floja (0,3 a 0,55) de algo chico vale si además se despega
+    // de su alrededor: el detector dice "hay una cosa acá" aunque dude qué es.
+    .filter((o) => {
+      if (area(o) <= 0.002) return false;
+      if (VIVIENTES.has(o.categoria)) return o.score >= 0.35;
+      if (o.score >= 0.55) return area(o) <= 0.4;
+      return o.score >= 0.3 && area(o) <= 0.15 && !FONDOS.has(o.categoria) && fig && picoEn(fig, o) >= 0.35 * fig.pico;
+    })
+    .map((o) => {
+      const vivo = VIVIENTES.has(o.categoria);
+      // Clase: los seres vivos mandan, salvo con poca confianza (una silla "persona").
+      let peso = PESO_CLASE[o.categoria] || 1;
+      // EfficientDet-Lite0 ve "personas" en sillas, mochilas y abrigos: con
+      // poca confianza un ser vivo no manda (pero igual no se lo corta).
+      if (vivo && o.score < 0.5) peso = Math.min(peso, 0.45);
+      if (FONDOS.has(o.categoria)) peso = Math.min(peso, 0.4);
+      // Cortado en el borde (una persona de fondo al costado): no manda.
+      if (tocaBorde(o) && area(o) < 0.25) peso = Math.min(peso, 1) * 0.3;
+      if (o.score < 0.55 && !vivo && interior && pareceVentana(fig, o)) peso *= 0.55;
+      // El tamaño pesa poco (raíz cúbica larga): una taza sobre la mesa
+      // también puede ser el sujeto, aunque al lado haya algo más grande.
+      return { ...o, vivo, imp: o.score * area(o) ** 0.3 * peso };
+    })
     .sort((a, b) => b.imp - a.imp);
   const max = lista.length ? lista[0].imp : 0;
   return lista.filter((o) => o.imp >= 0.15 * max);
+}
+
+// Mapa de "figura": lo que se despega de su alrededor (centro-entorno) y a la
+// vez de su franja (relieveEnFranjas). Las ventanas de una pared, el cielo o
+// el pasto forman franjas y no cuentan; una taza, un árbol o el sol, sí.
+export function mapaFigura(sal) {
+  if (!sal.entorno || !sal.relieve) return null;
+  const { w, h } = sal, mapa = new Float32Array(w * h);
+  let pico = 0;
+  for (let i = 0; i < mapa.length; i++) { mapa[i] = Math.sqrt(sal.entorno[i] * sal.relieve[i]); if (mapa[i] > pico) pico = mapa[i]; }
+  return {
+    mapa, w, h, pico, int: integral({ mapa, w, h }),
+    intLuma: sal.luma ? integral({ mapa: sal.luma, w, h }) : null, intDet: sal.detalle ? integral({ mapa: sal.detalle, w, h }) : null,
+  };
+}
+
+// Candidatos a sujeto sacados de la imagen (sin el detector): manchas
+// compactas del mapa de figura. Se descartan las que tocan el borde (cortadas),
+// las muy alargadas (bordes de mesas, el horizonte) y las que ocupan media foto.
+export function sujetosPorFigura(fig, { interior = false } = {}) {
+  if (!fig || fig.pico < 0.1) return [];
+  const escala = (fig.w / 64) ** 2;
+  return manchas(fig.mapa, fig.w, fig.h)
+    .filter((m) => m.celdas >= 3 * escala && area(m.caja) <= 0.3)
+    .map((m) => {
+      const { caja } = m, alargada = Math.max(caja.w / caja.h, (caja.h / caja.w) * 0.75);
+      let k = 1;
+      if (m.bordes) k *= 0.3;
+      if (alargada > 3) k *= 0.4;
+      if (m.llenado < 0.35) k *= 0.6;
+      if (interior && pareceVentana(fig, caja)) k *= 0.55;
+      // Un poquito de preferencia por lo que no está pegado al borde.
+      const cx = caja.x + caja.w / 2, cy = caja.y + caja.h / 2;
+      k *= 0.85 + 0.15 * gauss(Math.hypot(cx - 0.5, cy - 0.55), 0.35);
+      return { ...caja, mancha: true, vivo: false, score: null, contraste: m.contraste, imp: 0.5 * (m.contraste / fig.pico) * area(caja) ** 0.3 * k };
+    })
+    .sort((a, b) => b.imp - a.imp);
 }
 
 // Sujeto cuando no se reconoce ningún objeto: el "centro de masa" de lo llamativo.
@@ -280,15 +463,18 @@ function sujetoPorSaliencia(sal) {
 
 // Puntos fuertes de la composición: [u, v, peso].
 const PUNTOS_OBJETO = [[1 / 3, 1 / 3, 1], [2 / 3, 1 / 3, 1], [1 / 3, 2 / 3, 1], [2 / 3, 2 / 3, 1], [0.5, 0.5, 0.88]];
+// Retrato: los ojos sobre la línea del tercio de arriba (centrado o a un costado).
+const PUNTOS_PERSONA = [[0.5, 1 / 3, 1], [1 / 3, 1 / 3, 0.97], [2 / 3, 1 / 3, 0.97]];
 const PUNTOS_VIVO = [[1 / 3, 1 / 3, 1], [2 / 3, 1 / 3, 1], [0.5, 1 / 3, 0.97], [0.5, 0.45, 0.85]];
 const PUNTOS_TERCIOS = [[1 / 3, 1 / 3, 1], [2 / 3, 1 / 3, 1], [1 / 3, 2 / 3, 1], [2 / 3, 2 / 3, 1]];
 const PUNTOS_CENTRO = [[0.5, 0.5, 1], [0.5, 1 / 3, 0.95], [0.5, 2 / 3, 0.9]];
 
 const CAMPO = { x: 0, y: 0, w: 1, h: 1 };
-const PESOS = { sujeto: 2.5, cortes: 2.5, tamano: 2, ubicacion: 2.5, bordes: 1.2, horizonte: 1, zoom: 1.5 };
+const PESOS = { sujeto: 2.5, cortes: 2.5, tamano: 2, ubicacion: 2.5, bordes: 1.2, horizonte: 1, zoom: 1.5, aire: 1.2 };
 // Debajo de esta confianza (ver relieveEnFranjas) no hay sujeto: no se inventa uno.
 export const CONFIANZA_MINIMA = 0.15;
-export const ZOOMS = [1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+export const ZOOMS = [1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 3];
+export const ZOOM_PAISAJE = 2;
 
 // Estilos de encuadre. Cada uno cambia qué se premia:
 //   q: fracción de la foto que debería ocupar el sujeto.
@@ -309,16 +495,50 @@ export const ESTILOS = {
 // Todo lo que la búsqueda necesita, calculado una vez por cuadro.
 // anchoCampo: ancho del campo en píxeles de la cámara (para saber cuánta
 // definición se pierde con el zoom); sin él se supone una cámara de celular.
-export function prepararDatos({ sal, objetos = [], horizonte = null, anchoCampo = 1500 }) {
-  const objs = prepararObjetos(objetos);
+export function prepararDatos({ sal, objetos = [], horizonte = null, anchoCampo = 1500, zoomMax = 3 }) {
+  const fig = mapaFigura(sal);
+  // Interior: algo de adentro con confianza, o dos cosas aunque sean dudosas
+  // (una sola detección floja de "reloj" en un faro no alcanza).
+  const deAdentro = objetos.filter((o) => o.score >= 0.3 && INTERIOR.has(o.categoria));
+  const interior = deAdentro.some((o) => o.score >= 0.45) || deAdentro.length >= 2;
+  const detectados = prepararObjetos(objetos, fig, interior);
   const confianza = sal.confianza ?? 1;
-  return {
+  // Candidatos: lo que reconoce el detector y las manchas que se despegan
+  // del fondo (que no sean algo ya detectado). Lo reconocido pesa un poco
+  // más: el detector dice qué es, la mancha solo que llama la atención.
+  let objs = detectados;
+  if (confianza >= CONFIANZA_MINIMA) {
+    const manchas = sujetosPorFigura(fig, { interior }).filter((m) => !detectados.some((o) => area(interseccion(o, m)) > 0.5 * area(m)));
+    const todos = [...detectados.map((o) => ({ ...o, imp: 1.3 * o.imp })), ...manchas].sort((a, b) => b.imp - a.imp);
+    const max = todos.length ? todos[0].imp : 0;
+    objs = todos.filter((o) => !o.mancha || o.imp >= 0.3 * max).slice(0, 10);
+  }
+  const datos = {
     int: integral(sal), intDet: integral({ mapa: sal.detalle, w: sal.w, h: sal.h }),
-    luma: sal.luma, w: sal.w, h: sal.h, objetos: objs, anchoCampo,
+    luma: sal.luma, w: sal.w, h: sal.h, objetos: objs, anchoCampo, zoomMax,
+    interior,
     sujetoSal: objs.length || confianza < CONFIANZA_MINIMA ? null : sujetoPorSaliencia(sal), horizonte,
-    confianza: objs.length ? 1 : confianza,
+    confianza: detectados.length ? 1 : confianza,
   };
+  datos.tipo = tipoEscena(datos);
+  return datos;
 }
+
+// Qué clase de foto es, para encuadrarla distinto:
+//   persona: alguien detectado con confianza y de un tamaño de retrato (una
+//     figura chiquita en un paisaje grande sigue siendo paisaje).
+//   objeto: una cosa concreta (detectada o una mancha compacta), sobre todo adentro.
+//   paisaje: horizonte y nada de adentro, o nada concreto.
+export function tipoEscena(datos) {
+  const p = datos.objetos[0];
+  if (p && p.categoria === 'person' && p.score >= 0.5 && (p.h >= 0.3 || area(p) >= 0.05)) return 'persona';
+  if (!p) return 'paisaje';
+  if (datos.horizonte && !datos.interior) return 'paisaje';
+  return 'objeto';
+}
+
+// Sujeto confiable: lo reconoce el detector con confianza, o es una mancha clara adentro.
+const confiable = (p, datos) => !!p && ((!p.mancha && p.score >= (datos.interior ? 0.4 : 0.55)) || (p.mancha && datos.interior));
 
 // Cuánto cuesta el zoom: poco si sobra definición, mucho si la foto va a
 // quedar chica. Un ×2 sobre un campo de 1080 px da una foto de 540 px.
@@ -363,7 +583,12 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
   let grupo = null, principal = null;
   if (objetos.length) {
     principal = objetos[0];
-    const dentro = objetos.filter((o) => fr(o) >= 0.9);
+    // El grupo: lo que entra entero y pesa algo al lado del principal (una
+    // manchita del fondo no agranda el sujeto).
+    const cerca = (o) => Math.hypot(o.x + o.w / 2 - principal.x - principal.w / 2, o.y + o.h / 2 - principal.y - principal.h / 2) < 0.3;
+    // Un ser vivo dudoso (casi siempre una silla o un abrigo) no se suma al grupo: solo no se lo corta.
+    const dudoso = (o) => o.vivo && o.score < 0.5;
+    const dentro = objetos.filter((o) => fr(o) >= 0.9 && (o === principal || (o.imp >= 0.6 * principal.imp && cerca(o) && !dudoso(o) && !o.mancha === !principal.mancha)));
     const miembros = dentro.length ? dentro : [principal];
     const caja = miembros.reduce((u, o) => {
       const x = Math.min(u.x, o.x), y = Math.min(u.y, o.y);
@@ -372,17 +597,26 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
     let px = 0, py = 0, s = 0;
     for (const o of miembros) {
       px += o.imp * (o.x + o.w / 2);
-      py += o.imp * (o.vivo ? o.y + 0.22 * o.h : o.y + o.h / 2);
+      // Personas: los ojos (cerca de la parte de arriba de la caja); otros animales: la cabeza.
+      py += o.imp * (o.categoria === 'person' ? o.y + 0.1 * o.h : o.vivo ? o.y + 0.22 * o.h : o.y + o.h / 2);
       s += o.imp;
     }
     grupo = { caja, punto: [px / s, py / s], vivo: miembros.some((o) => o.vivo), miembros };
     // El sujeto principal tiene que entrar; si no, todo lo demás pierde valor.
-    partes.sujeto = fr(principal);
+    // A una persona grande se la puede cortar abajo: alcanza con la cabeza y
+    // buena parte del cuerpo (retrato).
+    if (datos.tipo === 'persona' && principal.categoria === 'person') {
+      const cabeza = { x: principal.x, y: principal.y, w: principal.w, h: 0.3 * principal.h };
+      const visible = Math.max(0, Math.min(c.y + c.h, principal.y + principal.h) - Math.max(c.y, principal.y)) / principal.h;
+      partes.sujeto = Math.min(fr(principal) + 0.6, fr(cabeza) * limitar(visible / 0.45));
+    } else partes.sujeto = fr(principal);
     // Cortar a alguien por la mitad es lo peor; cortar un objeto, un poco menos.
     let peor = 0;
     for (const o of objetos) {
       const f = fr(o);
-      if (f > 0.06 && f < 0.93) peor = Math.max(peor, (o.vivo ? 1 : 0.6) * Math.min(1, o.imp / principal.imp + 0.3));
+      // Cerrando sobre un objeto, cortar el fondo (una silla, la ventana) importa poco.
+      const fondo = datos.tipo === 'objeto' && o !== principal && !(o.vivo && !dudoso(o)) ? 0.4 : 1;
+      if (f > 0.06 && f < 0.93) peor = Math.max(peor, fondo * (o.vivo ? (dudoso(o) ? 0.6 : 1) : o.mancha ? 0.25 : 0.6) * Math.min(1, o.imp / principal.imp + 0.3));
     }
     partes.cortes = 1 - peor;
   } else if (sujetoSal) {
@@ -404,12 +638,25 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
   // Tamaño: que el sujeto ocupe la parte que pide el estilo.
   const enCuadro = interseccion(grupo.caja, c);
   const q = area(enCuadro) / area(c);
-  const [qMin, qMax] = estilo.q;
-  partes.tamano = q < qMin ? q / qMin : q <= qMax ? 1 : Math.max(0, 1 - (q - qMax) / 0.45);
+  // Un sujeto que ni con todo el zoom llega al tamaño pedido (una taza en la
+  // mesa): lo mejor que se puede es acercarlo lo más posible.
+  const zm = datos.zoomMax || 3;
+  const tipo = datos.tipo || 'objeto';
+  if (estilo === ESTILOS.recomendado && tipo !== 'paisaje' && grupo.miembros) {
+    // Cerrado sobre el sujeto: su lado mayor ocupa una buena parte del cuadro
+    // (objeto: 45 a 65 %; persona: 55 a 80 %, con aire sobre la cabeza).
+    const lado = Math.max(grupo.caja.w, grupo.caja.h) / c.w;
+    const [l0, l1] = tipo === 'persona' ? [0.55, 0.8] : [0.45, 0.65];
+    const lMin = Math.min(l0, 0.97 * Math.max(grupo.caja.w, grupo.caja.h) * zm);
+    partes.tamano = lado < lMin ? (lado / lMin) ** 1.5 : lado <= l1 ? 1 : Math.max(0, 1 - (lado - l1) / 0.3);
+  } else {
+    const [qMin, qMax] = [Math.min(estilo.q[0], Math.max(1e-4, 0.95 * area(grupo.caja) * zm * zm)), estilo.q[1]];
+    partes.tamano = q < qMin ? q / qMin : q <= qMax ? 1 : Math.max(0, 1 - (q - qMax) / 0.45);
+  }
 
   // Ubicación del punto fuerte (cara o centro) en un punto fuerte del estilo.
   const u = (grupo.punto[0] - c.x) / c.w, v = (grupo.punto[1] - c.y) / c.h;
-  const puntos = estilo.puntos || (grupo.vivo ? PUNTOS_VIVO : PUNTOS_OBJETO);
+  const puntos = estilo.puntos || (datos.tipo === 'persona' ? PUNTOS_PERSONA : grupo.vivo ? PUNTOS_VIVO : PUNTOS_OBJETO);
   if (u < 0 || u > 1 || v < 0 || v > 1) partes.ubicacion = 0;
   else {
     let m = 0;
@@ -449,12 +696,44 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
     partes.textura = limitar(detalleMedio(datos, c) / 0.05);
   }
 
-  // El zoom digital pierde definición: solo vale si mejora de verdad.
-  partes.zoom = costoZoom(1 / c.w, datos.anchoCampo);
+  // El zoom digital pierde definición: solo vale si mejora de verdad. Con un
+  // sujeto chico (que a 1× ni llega al tamaño pedido) se acepta más: sin
+  // zoom esa foto no tiene sujeto.
+  // En un paisaje (horizonte y nada de adentro) el zoom se mantiene moderado.
+  // Con un sujeto confiable (persona u objeto) el zoom cuesta poco: la foto
+  // sale de takePhoto (~12 MP) y un ×2,5 sigue teniendo buena definición.
+  const chico = area(grupo.caja) < estilo.q[0] && (datos.interior || !horizonte);
+  const firme = datos.tipo !== 'paisaje' && confiable(principal || grupo, datos);
+  partes.zoom = 1 - (firme ? 0.3 : chico ? 0.55 : 1) * (1 - costoZoom(1 / c.w, datos.anchoCampo));
+
+  // Persona más grande que el cuadro: si se corta, que no sea en el cuello,
+  // los codos o las rodillas (proporciones de alguien parado).
+  if (datos.tipo === 'persona' && principal && principal.categoria === 'person') {
+    const pb = principal, abajo = c.y + c.h;
+    if (abajo < pb.y + pb.h - 0.01 && abajo > pb.y) {
+      const t = (abajo - pb.y) / pb.h;
+      let m = 0;
+      for (const j of [0.17, 0.42, 0.72]) m = Math.max(m, gauss(t - j, 0.035));
+      partes.cortes = Math.min(partes.cortes ?? 1, 1 - 0.8 * m);
+    }
+    // Aire sobre la cabeza.
+    if (pb.y - c.y < 0.04 * c.h) partes.aire = Math.min(partes.aire ?? 1, 0.2);
+  }
+
+  // Aire: que el sujeto no quede pegado al borde del cuadro (ni con la
+  // cabeza cortada por un pelito). En Detalle se recorta a propósito.
+  if (estilo.extra !== 'textura') {
+    const g = grupo.caja;
+    // A una persona se la puede cortar abajo (retrato): ahí no se pide aire.
+    const abajo = datos.tipo === 'persona' ? Infinity : c.y + c.h - g.y - g.h;
+    const m = Math.min(g.x - c.x, g.y - c.y, c.x + c.w - g.x - g.w, abajo) / c.w;
+    partes.aire = Math.min(partes.aire ?? 1, m >= 0 ? limitar(0.3 + 0.7 * m / 0.06) : 0);
+  }
 
   let suma = 0, pesos = 0;
   for (const [k, val] of Object.entries(partes)) {
-    const p = estilo.pesos[k] ?? PESOS[k] ?? 0;
+    // Persona u objeto: cerrar bien sobre el sujeto pesa más que en un paisaje.
+    const p = k === 'tamano' && estilo === ESTILOS.recomendado && datos.tipo && datos.tipo !== 'paisaje' ? 3.2 : estilo.pesos[k] ?? PESOS[k] ?? 0;
     suma += p * val; pesos += p;
   }
   // Un sujeto cortado o mal ubicado arrastra todo el puntaje (no se compensa
@@ -474,7 +753,13 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
 // la cámara) y después afina alrededor de los mejores.
 // `afuera`: cuánto puede salirse del campo (fracción del lado); 0 = solo adentro.
 export function buscar(datos, estilo, { zoomMax = 2, afuera = 0.25 } = {}) {
+  // Paisaje (horizonte y nada de adentro): zoom moderado, hasta ×2; el
+  // paisaje es parte de la foto. Detalle se acerca igual, es su gracia.
+  if (datos.horizonte && !datos.interior && estilo.extra !== 'textura') zoomMax = Math.min(zoomMax, ZOOM_PAISAJE);
   const zooms = ZOOMS.filter((z) => z >= (estilo.zoomMin || 1) - 1e-6 && z <= zoomMax + 1e-6);
+  // El zoom máximo de este equipo (p. ej. ×2,16) también se prueba: para un
+  // sujeto chico es el que más lo acerca.
+  if (zooms.length && zoomMax - zooms[zooms.length - 1] > 0.05 && zoomMax <= ZOOMS[ZOOMS.length - 1]) zooms.push(zoomMax);
   if (!zooms.length) return null;
   const mejores = [];
   const probar = (c) => {
@@ -524,9 +809,33 @@ function disponible(id, m, { horizonte, zoomMax }) {
   }
 }
 
+// Afuera, el sujeto más importante no siempre da la mejor foto (un barquito
+// pegado al borde al lado de un sol enorme). Se prueba armar el cuadro alrededor de
+// cada uno de los primeros candidatos y queda el que da mejor foto, con una
+// leve preferencia por el más importante. Deja ese candidato primero.
+export function elegirPrincipal(datos, { zoomMax = 2, afuera = 0.25, cuantos = 3 } = {}) {
+  const lista = datos.objetos;
+  // Adentro (oficina, cocina) manda el orden de importancia: las ventanas y
+  // las pantallas dan cuadros "limpios" que le ganarían a la taza.
+  if (lista.length < 2 || datos.interior) return lista[0] || null;
+  const max = lista[0].imp;
+  const candidatos = lista.slice(0, cuantos).filter((o) => o.imp >= 0.4 * max && !(o.vivo && o.score < 0.5));
+  let mejor = null;
+  for (const c of candidatos) {
+    datos.objetos = [c, ...lista.filter((o) => o !== c)];
+    const m = buscar(datos, ESTILOS.recomendado, { zoomMax, afuera });
+    const t = m ? m.total * (c.imp / max) ** 0.15 : 0;
+    if (!mejor || t > mejor.t) mejor = { c, t };
+  }
+  datos.objetos = mejor ? [mejor.c, ...lista.filter((o) => o !== mejor.c)] : lista;
+  return datos.objetos[0];
+}
+
 // Mejor recorte de cada estilo más el puntaje de la vista actual.
 export function buscarEstilos({ sal, objetos = [], horizonte = null, vista = { ...CAMPO }, zoomMax = 2, afuera = 0.25, estilos = Object.keys(ESTILOS), anchoCampo }) {
-  const datos = prepararDatos({ sal, objetos, horizonte, anchoCampo });
+  const datos = prepararDatos({ sal, objetos, horizonte, anchoCampo, zoomMax });
+  elegirPrincipal(datos, { zoomMax, afuera });
+  datos.tipo = tipoEscena(datos);
   const porEstilo = {};
   for (const id of estilos) {
     const e = ESTILOS[id];
@@ -570,7 +879,13 @@ export function consejoEscena({ resultado, sugerido, vista, horizonte, nivel = n
   const parecido = iou(sugerido.caja, vista);
   // Cuanto más zoom, más tiene que ganar el recorte para que valga la pena.
   const z = vista.w / sugerido.caja.w;
-  const mostrar = parecido < 0.85 && (estilo !== 'recomendado' || sugerido.total - actual.total >= 6 + 8 * Math.max(0, z - 1));
+  // Un objeto chico sobre la mesa necesita el zoom (sin él no hay sujeto): se exige menos.
+  const sj = sugerido.sujeto && sugerido.sujeto.caja;
+  const dd = resultado.datos;
+  const chico = dd && dd.interior && sj && sj.w * sj.h < 0.03;
+  // Con un sujeto confiable (persona u objeto) cerrar sobre él ya es la mejora.
+  const firme = dd && dd.tipo && dd.tipo !== 'paisaje' && confiable(dd.objetos[0], dd);
+  const mostrar = parecido < 0.85 && (estilo !== 'recomendado' || sugerido.total - actual.total >= 6 + (firme ? 1.5 : chico ? 3 : 8) * Math.max(0, z - 1));
   const nombre = resultado.objetos.length ? NOMBRES[resultado.objetos[0].categoria] || resultado.objetos[0].categoria : null;
 
   let texto, aviso = null;

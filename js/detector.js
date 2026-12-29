@@ -45,6 +45,73 @@ async function crear(Clase, archivos, opciones) {
   throw ultimoError;
 }
 
+// ---------- Mosaico ----------
+// EfficientDet-Lite0 ve la imagen a 320 px: una taza o una botella sobre la
+// mesa le quedan de 20 px y las pierde. Por eso, además de la imagen entera,
+// se le pasan cinco recortes al 60 % (las cuatro esquinas y el centro), que el
+// modelo ve agrandados. Solo corre al tocar ✦, así que el costo extra se paga
+// una vez.
+export const MOSAICO = [[0, 0, 1], [0, 0, 0.6], [0.4, 0, 0.6], [0, 0.4, 0.6], [0.4, 0.4, 0.6], [0.2, 0.2, 0.6]];
+
+// Recorte (en fracciones fx, fy, lado fs) de una imagen { data, width, height }.
+export function recortarImagen(img, fx, fy, fs) {
+  const x0 = Math.round(fx * img.width), y0 = Math.round(fy * img.height);
+  const w = Math.min(img.width - x0, Math.round(fs * img.width)), h = Math.min(img.height - y0, Math.round(fs * img.height));
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) data.set(img.data.subarray(((y0 + y) * img.width + x0) * 4, ((y0 + y) * img.width + x0 + w) * 4), y * w * 4);
+  return { data, width: w, height: h, x0, y0 };
+}
+
+const areaCaja = (a) => Math.max(0, a.w) * Math.max(0, a.h);
+function cruce(a, b) {
+  const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x), h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+  return w > 0 && h > 0 ? w * h : 0;
+}
+
+// Junta las detecciones de la imagen entera y de los recortes (ya en píxeles
+// de la imagen entera). Lo que toca el borde interior de un recorte está
+// cortado por el recorte: se descarta (la imagen entera o el recorte vecino lo
+// ven completo). Entre cajas que se pisan queda la de más confianza.
+// partes: [{ detecciones, x0, y0, w, h }] (la primera, la imagen entera).
+export function fusionarDetecciones(partes, ancho, alto, maximo = 10) {
+  const todas = [];
+  for (const p of partes) {
+    const m = 2;
+    for (const d of p.detecciones) {
+      const cortada = (d.x <= m && p.x0 > 0) || (d.y <= m && p.y0 > 0)
+        || (d.x + d.w >= p.w - m && p.x0 + p.w < ancho - 1) || (d.y + d.h >= p.h - m && p.y0 + p.h < alto - 1);
+      if (cortada) continue;
+      todas.push({ ...d, x: d.x + p.x0, y: d.y + p.y0 });
+    }
+  }
+  todas.sort((a, b) => b.score - a.score);
+  const quedan = [];
+  for (const d of todas) {
+    const repetida = quedan.some((q) => {
+      const i = cruce(d, q);
+      if (!i) return false;
+      const iou = i / (areaCaja(d) + areaCaja(q) - i);
+      // La misma cosa vista dos veces (o un pedazo de ella), o dos nombres para lo mismo.
+      return q.categoria === d.categoria ? iou > 0.45 || i > 0.75 * areaCaja(d) : iou > 0.7;
+    });
+    if (!repetida) quedan.push(d);
+    if (quedan.length >= maximo) break;
+  }
+  return quedan;
+}
+
+// Corre el detector sobre la imagen entera y los recortes, uno por vez.
+// detectarUno(imagen) → Promise<detecciones en píxeles de esa imagen>.
+async function enMosaico(imagen, detectarUno) {
+  const partes = [];
+  for (const [fx, fy, fs] of MOSAICO) {
+    const r = fs === 1 ? { data: imagen.data, width: imagen.width, height: imagen.height, x0: 0, y0: 0 } : recortarImagen(imagen, fx, fy, fs);
+    const img = fs === 1 ? imagen : new ImageData(r.data, r.width, r.height);
+    partes.push({ detecciones: await detectarUno(img), x0: r.x0, y0: r.y0, w: r.width, h: r.height });
+  }
+  return fusionarDetecciones(partes, imagen.width, imagen.height);
+}
+
 // Detector de objetos con la misma interfaz esté donde esté:
 //   detectar(imageData) → Promise<[{ x, y, w, h (píxeles), score, categoria }]>
 // Primero intenta en un Worker (no traba la vista previa); si no se puede,
@@ -62,11 +129,13 @@ export async function cargarDetectorObjetos({ enWorker = true } = {}) {
   return {
     delegado: det.delegado, enWorker: false,
     async detectar(imagen) {
-      ts = Math.max(performance.now(), ts + 1);
-      return det.detectForVideo(imagen, ts).detections.map((d) => ({
-        x: d.boundingBox.originX, y: d.boundingBox.originY, w: d.boundingBox.width, h: d.boundingBox.height,
-        score: d.categories[0].score, categoria: d.categories[0].categoryName,
-      }));
+      return enMosaico(imagen, async (img) => {
+        ts = Math.max(performance.now(), ts + 1);
+        return det.detectForVideo(img, ts).detections.map((d) => ({
+          x: d.boundingBox.originX, y: d.boundingBox.originY, w: d.boundingBox.width, h: d.boundingBox.height,
+          score: d.categories[0].score, categoria: d.categories[0].categoryName,
+        }));
+      });
     },
   };
 }
@@ -106,13 +175,18 @@ async function detectorEnWorker() {
   return {
     delegado, enWorker: true,
     detectar(imagen) {
-      if (caido) return Promise.resolve([]);
-      const id = ++n;
-      ts = Math.max(performance.now(), ts + 1);
-      return new Promise((ok) => {
-        esperas.set(id, ok);
-        w.postMessage({ tipo: 'detectar', id, imagen, ts }, imagen.data ? [imagen.data.buffer] : []);
-      });
+      // Cada pedazo del mosaico va por separado (copiado: no se transfiere el
+      // buffer de la imagen entera, que todavía hace falta para los recortes).
+      const uno = (img) => {
+        if (caido) return Promise.resolve([]);
+        const id = ++n;
+        ts = Math.max(performance.now(), ts + 1);
+        return new Promise((ok) => {
+          esperas.set(id, ok);
+          w.postMessage({ tipo: 'detectar', id, imagen: img, ts });
+        });
+      };
+      return enMosaico(imagen, uno);
     },
   };
 }
