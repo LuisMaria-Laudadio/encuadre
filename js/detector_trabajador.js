@@ -23,15 +23,24 @@ async function bajar(url, tipo) {
 }
 
 async function cargar({ raiz, modelo }) {
+  // El modelo se baja a la par del wasm, no después.
+  const bajada = bajar(modelo, 'application/octet-stream');
+  bajada.catch(() => {}); // si falla, se ve en el await de abajo
   importScripts(raiz + 'vision_bundle.js');
   const archivos = await Vision.FilesetResolver.forVisionTasks(raiz + 'wasm');
   // El wasm (14,6 MB) y el modelo se bajan acá, con avisos de progreso; MediaPipe los toma ya bajados.
+  let wasm = null;
   try {
-    archivos.wasmBinaryPath = URL.createObjectURL(await bajar(archivos.wasmBinaryPath, 'application/wasm'));
+    archivos.wasmBinaryPath = wasm = URL.createObjectURL(await bajar(archivos.wasmBinaryPath, 'application/wasm'));
   } catch (e) { /* que lo baje MediaPipe, como siempre */ }
   self.postMessage({ tipo: 'progreso' });
-  const buffer = new Uint8Array(await (await bajar(modelo, 'application/octet-stream')).arrayBuffer());
+  const buffer = new Uint8Array(await (await bajada).arrayBuffer());
   self.postMessage({ tipo: 'progreso' });
+  try { return await armar(archivos, buffer); }
+  finally { if (wasm) URL.revokeObjectURL(wasm); } // ya compilado: 14,6 MB que no hace falta tener
+}
+
+async function armar(archivos, buffer) {
   let ultimoError;
   for (const delegate of ['GPU', 'CPU']) {
     try {

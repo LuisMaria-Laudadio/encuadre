@@ -9,6 +9,8 @@ const MODELOS = {
   objetos: ['efficientdet_lite0.tflite', 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite'],
 };
 
+const MODELO_OBJETOS = 'fp16'; // el nombre corto, para el medidor
+
 async function existe(url) {
   try { return (await fetch(url, { method: 'HEAD', cache: 'no-store' })).ok; } catch { return false; }
 }
@@ -118,11 +120,12 @@ async function enMosaico(imagen, detectarUno) {
     const img = fs === 1 ? imagen : new ImageData(r.data, r.width, r.height);
     partes.push({ detecciones: await detectarUno(img), x0: r.x0, y0: r.y0, w: r.width, h: r.height });
   }
-  return fusionarDetecciones(partes, imagen.width, imagen.height);
+  return { detecciones: fusionarDetecciones(partes, imagen.width, imagen.height), pasadas: partes.length };
 }
 
 // Detector de objetos con la misma interfaz esté donde esté:
 //   detectar(imageData) → Promise<[{ x, y, w, h (píxeles), score, categoria }]>
+//   delegado, modelo y pasadas (de la última detección): para el medidor
 // Primero intenta en un Worker (no traba la vista previa); si no se puede,
 // corre en el hilo principal.
 export async function cargarDetectorObjetos({ enWorker = true } = {}) {
@@ -136,15 +139,17 @@ export async function cargarDetectorObjetos({ enWorker = true } = {}) {
   });
   let ts = 0;
   return {
-    delegado: det.delegado, enWorker: false,
+    delegado: det.delegado, modelo: MODELO_OBJETOS, enWorker: false, pasadas: 0,
     async detectar(imagen) {
-      return enMosaico(imagen, async (img) => {
+      const r = await enMosaico(imagen, async (img) => {
         ts = Math.max(performance.now(), ts + 1);
         return det.detectForVideo(img, ts).detections.map((d) => ({
           x: d.boundingBox.originX, y: d.boundingBox.originY, w: d.boundingBox.width, h: d.boundingBox.height,
           score: d.categories[0].score, categoria: d.categories[0].categoryName,
         }));
       });
+      this.pasadas = r.pasadas;
+      return r.detecciones;
     },
   };
 }
@@ -182,8 +187,8 @@ async function detectorEnWorker() {
     esperas.clear();
   };
   return {
-    delegado, enWorker: true,
-    detectar(imagen) {
+    delegado, modelo: MODELO_OBJETOS, enWorker: true, pasadas: 0,
+    async detectar(imagen) {
       // Cada pedazo del mosaico va por separado (copiado: no se transfiere el
       // buffer de la imagen entera, que todavía hace falta para los recortes).
       const uno = (img) => {
@@ -195,7 +200,9 @@ async function detectorEnWorker() {
           w.postMessage({ tipo: 'detectar', id, imagen: img, ts });
         });
       };
-      return enMosaico(imagen, uno);
+      const r = await enMosaico(imagen, uno);
+      this.pasadas = r.pasadas;
+      return r.detecciones;
     },
   };
 }

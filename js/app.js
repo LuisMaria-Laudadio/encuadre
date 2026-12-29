@@ -22,6 +22,7 @@ import {
 import {
   rangoZoom, botonesZoom, escalarCaja, centrada, dentroDelCampo, recorteFoto, espejarRect,
   tamanoSalida, grises, elegirVersion, magnitudGiro, suavizar, umbralQuieto,
+  desvio, limitarAlCampo, decidirApuntado, seguirSuave, cadaLectura, transformFoco, contenida,
 } from './camara.js';
 
 const $ = (id) => document.getElementById(id);
@@ -58,6 +59,7 @@ const linterna = { hay: false, prendida: false };
 const movimiento = { giro: null, t: -1e9 };
 let ts = 0;                   // marca de tiempo creciente para MediaPipe
 let ultimoTiempoVideo = -1, imagenPendiente = false;
+const tiempos = {};           // lo que muestra el medidor de velocidad
 let dpr = 1, cuadroW = 1, cuadroH = 1;
 
 // Vista actual dentro del campo (zoom y paneo digital), en coordenadas 0..1 del campo.
@@ -65,7 +67,7 @@ let vista = { x: 0, y: 0, w: 1, h: 1 };
 let vistaMeta = null, vistaColocada = '';
 
 // Modo personas.
-let crudos = null, sinPersona = 0, analisis = null, ultimaPose = 0;
+let crudos = null, sinPersona = 0, analisis = null, ultimaPose = 0, ultimaPintaPersona = -1e9;
 // Modo escena: `r` es el último resultado del análisis (ver analisis.js).
 const escena = {
   r: null, objetos: [], ultimoObjetos: -1e9, cadaObjetos: 600, ultimoAnalisis: -1e9, pedirVista: false,
@@ -79,6 +81,11 @@ let fotoActual = 0;
 
 const vivo = $('vivo'), lc = $('lienzoCapa');
 const cc = lc.getContext('2d');
+// El foco durante el zoom va en su propia capa: se dibuja una vez y la GPU la
+// agranda junto con el video (ver animarVista).
+const lf = document.createElement('canvas');
+lf.hidden = true; lf.style.pointerEvents = 'none'; lf.style.transformOrigin = '0 0';
+lc.after(lf);
 const lm = document.createElement('canvas');
 const cm = lm.getContext('2d', { willReadFrequently: true });
 const lo = document.createElement('canvas');
@@ -210,8 +217,9 @@ function esperarServiceWorker() {
 }
 
 avisar('Cargando el motor de visión…');
+const inicioIA = performance.now();
 const cargaObjetos = esperarServiceWorker().then(() => cargarDetectorObjetos())
-  .then((d) => { detObjetos = d; avisar('Listo.'); })
+  .then((d) => { detObjetos = d; tiempos.cargaIA = performance.now() - inicioIA; avisar('Listo.'); })
   .catch((e) => { console.error(e); avisar('No pude cargar el detector de objetos: igual analizo la imagen.', true); });
 // El de pose solo se carga si se usa el modo Personas.
 function pedirPose() {
@@ -243,7 +251,9 @@ let generacion = 0;
 async function iniciarCamara() {
   const gen = ++generacion;
   pararFlujo();
-  const video = fuente && fuente.tipo === 'video' ? fuente.el : document.createElement('video');
+  // Siempre un <video> nuevo: Safari 27 muestra mal el tamaño de la vista si al
+  // mismo se le cambia un stream de cámara por otro (bug de WebKit 330932).
+  const video = document.createElement('video');
   video.playsInline = true; video.muted = true; video.setAttribute('playsinline', ''); video.setAttribute('muted', '');
   let nuevo;
   try {
@@ -353,7 +363,7 @@ window.addEventListener('pageshow', () => revisarCamara());
 async function abrirFoto(archivo) {
   const img = new Image();
   img.src = URL.createObjectURL(archivo);
-  await img.decode();
+  try { await img.decode(); } finally { URL.revokeObjectURL(img.src); }
   generacion++; // un pedido de cámara en curso ya no vale
   pararFlujo();
   estado.frontal = false;
@@ -362,11 +372,12 @@ async function abrirFoto(archivo) {
 }
 
 function usarFuente(f) {
-  if (fuente && fuente.el !== f.el) fuente.el.remove();
+  if (fuente && fuente.el !== f.el) { fuente.el.remove(); if (fuente.tipo === 'video') fuente.el.srcObject = null; }
   fuente = f;
   if (f.el.parentNode !== vivo) vivo.append(f.el);
   vivo.classList.toggle('espejo', estado.frontal);
   reiniciarAnalisis();
+  if (medidor.abierto) contarVideo();
 }
 
 function reiniciarAnalisis() {
@@ -414,10 +425,16 @@ function escucharMovimiento() {
     if (a > 90) a -= 180;
     if (a < -90) a += 180;
     // Acostado sobre la mesa o en horizontal: el nivel no aplica.
-    if (Math.abs(g.z || 0) > 7.5 || Math.abs(a) > 45) { estado.nivel = null; return; }
+    if (Math.abs(g.z || 0) > 7.5 || Math.abs(a) > 45) {
+      if (estado.nivel !== null) escena.sucio = true;
+      estado.nivel = null; return;
+    }
     const antes = estado.nivel;
     estado.nivel = antes === null ? a : antes * 0.8 + a * 0.2;
-    if (antes === null || Math.abs(estado.nivel - antes) > 0.3) escena.sucio = true;
+    // Contra lo último dibujado (los cambios de a un evento son siempre chicos).
+    // Derecho (hasta 3°) se ve siempre igual: no hace falta redibujar.
+    const p = escena.nivelPintado, n = estado.nivel;
+    if (typeof p !== 'number' || (Math.abs(n) > 3 ? Math.abs(n - p) > 0.4 : Math.abs(p) > 3)) escena.sucio = true;
   });
 }
 
@@ -478,7 +495,29 @@ function vistaEntre(a, b, e) {
 }
 function soltarAnimacion() {
   if (animacion && animacion.gpu) { animacion.gpu.cancel(); vistaColocada = ''; }
+  if (animacion && animacion.foco) {
+    animacion.foco.cancel();
+    lf.hidden = true; lf.width = lf.height = 0; escena.sucio = true;
+  }
   animacion = null;
+}
+// Al acercarse a la toma, lo oscuro de alrededor se abre con el mismo movimiento
+// que el video, también en la GPU: no se redibuja nada y no se despegan.
+function animarFoco(desde, meta, dur, ahora) {
+  if (fijar.fase !== 'fijado' || !contenida(meta, desde)) return null;
+  lf.width = lc.width; lf.height = lc.height;
+  const g = lf.getContext('2d');
+  g.dpr = dpr;
+  dibujarFoco(g, lf.width, lf.height, aVista(meta), '', 1);
+  const pasos = [];
+  for (let i = 0; i <= 30; i++) pasos.push({ transform: transformFoco(desde, vistaEntre(desde, meta, suave(i / 30)), cuadroW, cuadroH, estado.frontal) });
+  let a = null;
+  try {
+    a = lf.animate(pasos, { duration: dur, fill: 'forwards' });
+    a.startTime = ahora;
+  } catch { if (a) a.cancel(); return null; }
+  lf.hidden = false;
+  return a;
 }
 function animarVista(ahora) {
   if (!vistaMeta) { if (animacion) soltarAnimacion(); return; }
@@ -486,7 +525,7 @@ function animarVista(ahora) {
     soltarAnimacion();
     const desde = { ...vista }, meta = vistaMeta, dur = duracionZoom(desde, meta), el = fuente.el;
     colocarVista();
-    animacion = { desde, meta, t0: ahora, dur, el, ancho: cuadroW, gpu: null };
+    animacion = { desde, meta, t0: ahora, dur, el, ancho: cuadroW, gpu: null, foco: null };
     // El movimiento completo se le entrega de una al navegador, que lo corre
     // en la GPU: aunque JavaScript esté ocupado, el zoom no se traba.
     if (el.animate) {
@@ -495,15 +534,20 @@ function animarVista(ahora) {
         for (let i = 0; i <= 30; i++) pasos.push({ transform: transformDe(vistaEntre(desde, meta, suave(i / 30))) });
         animacion.gpu = el.animate(pasos, { duration: dur, fill: 'forwards' });
         animacion.gpu.startTime = ahora; // mismo reloj que requestAnimationFrame
+        animacion.foco = animarFoco(desde, meta, dur, ahora);
+        escena.sucio = true;
       } catch { animacion.gpu = null; }
     }
   }
   const t = Math.min(1, Math.max(0, (ahora - animacion.t0) / animacion.dur));
   vista = vistaEntre(animacion.desde, animacion.meta, suave(t));
-  escena.sucio = true;
+  // Con el foco en la GPU, o sin nada dibujado sobre la escena, no hay nada que
+  // redibujar hasta que termine.
+  if (!animacion.foco && (estado.modo !== 'escena' || fijar.fase !== 'libre')) escena.sucio = true;
   if (t >= 1) {
     vista = { ...vistaMeta }; vistaMeta = null;
     soltarAnimacion(); pintarZooms();
+    escena.sucio = true;
     escena.pedirVista = true; // el consejo depende de la vista: recalcularlo ya
   }
 }
@@ -513,7 +557,6 @@ function animarVista(ahora) {
 // En el panel (la flechita de arriba): muestra en vivo qué tan rápido va la app
 // en este teléfono. Los tiempos se anotan siempre (no cuesta nada); los cuadros
 // por segundo, solo con el medidor abierto.
-const tiempos = {};
 const medidor = { abierto: false, desde: 0, cuadros: 0, peor: 0, antes: 0, video: 0 };
 function alternarMedidor() {
   medidor.abierto = !medidor.abierto;
@@ -526,7 +569,7 @@ function contarVideo() {
   const v = fuente && fuente.el;
   if (!medidor.abierto) return;
   if (!v || !v.requestVideoFrameCallback) { setTimeout(contarVideo, 500); return; }
-  v.requestVideoFrameCallback(() => { medidor.video++; contarVideo(); });
+  v.requestVideoFrameCallback(() => { if (fuente.el === v) { medidor.video++; contarVideo(); } });
 }
 function medir(ahora) {
   const m = medidor;
@@ -537,13 +580,21 @@ function medir(ahora) {
   if (dt < 1000) return;
   const ms = (v) => (v === undefined ? '–' : `${Math.round(v)} ms`), porS = (n) => Math.round((n * 1000) / dt);
   const [w, h] = fuente ? dims() : [0, 0];
+  // Cuánto del total fue el detector, y en cuántas pasadas (ver MOSAICO).
+  const detalle = (b) => (b ? `objetos ${ms(b.objetos)} en ${b.pasadas}` : 'todavía no');
+  // Con el modo de bajo consumo (o el teléfono muy caliente) iOS baja la
+  // pantalla a 30 por segundo, y desde la app no se puede evitar.
+  const mitad = fuente && porS(m.cuadros) >= 24 && porS(m.cuadros) <= 36;
   $('medidor').textContent = [
     `Pantalla: ${porS(m.cuadros)} por segundo (peor ${Math.round(m.peor)} ms)`,
+    ...(mitad ? ['  30 por segundo: ¿batería en bajo consumo?'] : []),
     `Cámara: ${porS(m.video)} por segundo, ${w}×${h}`,
     `Leer la cámara: ${ms(tiempos.lectura)}`,
-    `Buscar: ${ms(tiempos.busqueda)} (objetos ${ms(tiempos.deteccion)})`,
+    `Buscar, primera vez: ${ms(tiempos.primera?.total)} (${detalle(tiempos.primera)})`,
+    `Buscar, última: ${ms(tiempos.ultima?.total)} (${detalle(tiempos.ultima)})`,
     `Foto: ${ms(tiempos.disparo)} (captura ${ms(tiempos.captura)}) ${tiempos.foto || ''}`,
-    `Lente: ${optico.rango ? `${optico.rango.min} a ${optico.rango.max}` : 'no'} · IA: ${detObjetos ? detObjetos.delegado || 'sí' : 'no'}`,
+    `Lente: ${optico.rango ? `${optico.rango.min} a ${optico.rango.max}` : 'no'}`,
+    `IA: ${detObjetos ? `${detObjetos.delegado || 'sí'}, ${detObjetos.modelo}, lista en ${ms(tiempos.cargaIA)}` : 'no'}`,
   ].join('\n');
   Object.assign(m, { desde: ahora, cuadros: 0, peor: 0, video: 0 });
 }
@@ -562,25 +613,45 @@ function bucle(ahora) {
     cicloEscena(ahora, cuadroNuevo);
     pintarEscena(ahora);
   } else {
+    let nueva = false;
     if (detPose && cuadroNuevo && (fuente.tipo === 'imagen' || ahora - ultimaPose > CADA_POSE)) {
-      ultimoTiempoVideo = fuente.el.currentTime; imagenPendiente = false; ultimaPose = ahora;
+      ultimoTiempoVideo = fuente.el.currentTime; imagenPendiente = false; ultimaPose = ahora; nueva = true;
       try { procesarPose(detPose.detectForVideo(fuente.el, siguienteTs())); } catch (e) { console.error(e); }
     }
-    pintarPersona(crudos ? aCuadro(w, h, rectFuente()) : null, ahora);
+    // Sin una pose nueva no hay qué redibujar en cada cuadro de pantalla (el
+    // consejo y el disparo automático sí llevan tiempo: cada tanto igual).
+    if (nueva || escena.sucio || (estado.auto && listoDesde) || ahora - ultimaPintaPersona > 120) {
+      ultimaPintaPersona = ahora; escena.sucio = false;
+      pintarPersona(crudos ? aCuadro(w, h, rectFuente()) : null, ahora);
+    }
   }
 }
 
 // ---------- Modo Escena ----------
 
-// Detector de objetos sobre una copia chica del campo: menos datos para pasar
+// Copia chica del campo, de un solo cuadro: de acá salen la imagen del detector
+// y la del análisis. Pasar un cuadro de la cámara a un canvas es lo caro (se
+// convierte entero aunque el canvas sea chico), así que se hace una vez.
+function tomarCuadro() {
+  const c = campo(), t0 = performance.now();
+  const OW = OBJETOS_ANCHO, OH = Math.round(OBJETOS_ANCHO / proporcion());
+  if (lo.width !== OW || lo.height !== OH) { lo.width = OW; lo.height = OH; }
+  co.drawImage(fuente.el, c.x, c.y, c.w, c.h, 0, 0, OW, OH);
+  const MW = MAPA_ANCHO, MH = Math.round(MAPA_ANCHO / proporcion());
+  if (lm.width !== MW || lm.height !== MH) { lm.width = MW; lm.height = MH; }
+  cm.imageSmoothingQuality = 'high';
+  cm.drawImage(lo, 0, 0, MW, MH);
+  const px = cm.getImageData(0, 0, MW, MH).data;
+  tiempos.lectura = performance.now() - t0;
+  return { px, w: MW, h: MH, anchoCampo: c.w };
+}
+
+// Detector de objetos sobre esa copia: menos datos para pasar
 // y las cajas salen directo en coordenadas del campo. Corre en paralelo (en un
 // Worker si se pudo): el análisis usa los últimos objetos que haya.
 let detectandoObjetos = false;
 function detectarObjetos(ahora) {
-  const c = campo();
-  const OW = OBJETOS_ANCHO, OH = Math.round(OBJETOS_ANCHO / proporcion());
-  if (lo.width !== OW || lo.height !== OH) { lo.width = OW; lo.height = OH; }
-  co.drawImage(fuente.el, c.x, c.y, c.w, c.h, 0, 0, OW, OH);
+  const OW = lo.width, OH = lo.height;
   const imagen = co.getImageData(0, 0, OW, OH);
   const t0 = performance.now(), fuenteAntes = fuente;
   detectandoObjetos = true; escena.ultimoObjetos = ahora;
@@ -653,6 +724,7 @@ function cambiarFase(fase) {
 // Tocar ✦: recién acá trabaja la IA, una sola vez. Detecta objetos, analiza
 // el cuadro actual, y fija la mejor foto (con su zoom) o guía hacia ella.
 // Tocar de nuevo (✕) suelta el cuadro y vuelve a la cámara normal.
+const BARRIDA_MIN = 450;
 const espera = (ms) => new Promise((r) => setTimeout(r, ms));
 async function escanear() {
   if (estado.modo !== 'escena' || !fuente) return;
@@ -665,6 +737,11 @@ async function escanear() {
   try {
     analista.reiniciar(); // cada búsqueda empieza de cero
     escena.objetos = [];
+    const toma = tomarCuadro();
+    // Desde este cuadro se sigue el movimiento de la mano: cuando la búsqueda
+    // termine, el foco cae sobre lo que se eligió y no donde estaba al tocar.
+    analista.reiniciarRastreo(); fijar.epocaToma = ++fijar.epoca; fijar.mov = { x: 0, y: 0 }; fijar.objetivo = null;
+    fijar.ultimoRastreo = -1e9; rastrear(t0);
     // Con plazo: si el detector se cuelga, se sigue solo con la imagen. La
     // primera detección arma el modelo y tarda más: se le da más margen para
     // que el primer toque no salga sin objetos.
@@ -674,21 +751,20 @@ async function escanear() {
     }
     if (!vigente()) return;
     tiempos.deteccion = performance.now() - t0;
-    const c = campo();
-    const MW = MAPA_ANCHO, MH = Math.round(MAPA_ANCHO / proporcion());
-    if (lm.width !== MW || lm.height !== MH) { lm.width = MW; lm.height = MH; }
-    cm.drawImage(fuente.el, c.x, c.y, c.w, c.h, 0, 0, MW, MH);
-    const px = cm.getImageData(0, 0, MW, MH).data;
-    const r = await recibir(analista.pedir({ vista: { ...vista }, zoomMax: escena.zoomMaxEscaneo, estilo: estado.estilo, nivel: estado.nivel, rgba: px, w: MW, h: MH, objetos: escena.objetos, suavizar: false, afuera: 0, anchoCampo: c.w }, [px.buffer]));
+    const r = await recibir(analista.pedir({ vista: { ...vista }, zoomMax: escena.zoomMaxEscaneo, estilo: estado.estilo, nivel: estado.nivel, rgba: toma.px, w: toma.w, h: toma.h, objetos: escena.objetos, suavizar: false, afuera: 0, anchoCampo: toma.anchoCampo }, [toma.px.buffer]));
     if (!vigente()) return;
     if (!r) throw new Error('sin resultado');
-    tiempos.busqueda = performance.now() - t0;
+    const total = performance.now() - t0;
+    if (detObjetos) {
+      const b = { total, objetos: tiempos.deteccion, pasadas: detObjetos.pasadas || 0 };
+      if (tiempos.primera) tiempos.ultima = b; else tiempos.primera = b;
+    }
     // La barrida se ve un momento aunque el análisis sea rapidísimo.
-    const falta = 800 - (performance.now() - t0);
+    const falta = BARRIDA_MIN - (performance.now() - t0);
     if (falta > 0) await espera(falta);
     if (!vigente()) return;
     proponerCuadro(r);
-    fijarCuadro();
+    fijarCuadro(fijar.epocaToma);
   } catch (e) {
     console.error(e);
     if (vigente()) { cambiarFase('libre'); vistaMeta = { x: 0, y: 0, w: 1, h: 1 }; }
@@ -734,7 +810,9 @@ function proponerCuadro(r) {
   cambiarFase('ajustando');
 }
 
-async function fijarCuadro() {
+// `epocaToma`: el cuadro viene de una búsqueda recién hecha, y el movimiento se
+// está siguiendo desde el cuadro que se analizó.
+async function fijarCuadro(epocaToma = null) {
   if (fijar.fase !== 'ajustando') return;
   const pedida = { ...fijar.caja }, id = ++fijar.pedido;
   cambiarFase('fijando');
@@ -746,20 +824,23 @@ async function fijarCuadro() {
   } catch (e) { console.error(e); }
   if (fijar.fase !== 'fijando' || id !== fijar.pedido || estado.modo !== 'escena') return;
   fijar.caja = caja; fijar.base = { ...caja }; fijar.objetivo = { ...caja };
-  analista.reiniciarRastreo(); fijar.epoca++;
+  const entera = caja.w >= vista.w * 0.95;
+  if (!entera && epocaToma !== null && epocaToma === fijar.epoca) moverObjetivo();
+  else { analista.reiniciarRastreo(); fijar.epoca++; }
   // Primero se muestra el cuadro sobre la vista entera, con su nombre, para
   // que se vea qué eligió; recién después se acerca (o antes, si se toca).
   // Si el cuadro es la vista entera (sin sujeto o ya está bien), no hay nada que mostrar.
-  const sinZoom = caja.w >= vista.w * 0.95 && desvio(caja) < 0.01;
+  const sinZoom = entera && desvio(caja) < 0.01;
   fijar.presentaDesde = performance.now();
   fijar.presentarHasta = sinZoom ? 0 : fijar.presentaDesde + PRESENTAR_MS;
   fijar.entrado = false;
   fijar.apuntando = false;
+  fijar.mostrado = fijar.pintado = null;
   cambiarFase('fijado');
   if (sinZoom) entrarAlCuadro();
 }
 
-const PRESENTAR_MS = 2000;
+const PRESENTAR_MS = 2000, PRESENTA_CIERRE = 550;
 // Pasada la presentación: el zoom al cuadro (o la guía para apuntar).
 function entrarAlCuadro() {
   if (fijar.fase !== 'fijado' || fijar.entrado) return;
@@ -767,7 +848,8 @@ function entrarAlCuadro() {
   const caja = fijar.objetivo;
   // Un solo movimiento y todo digital: cambiar de lente en el medio frenaba el
   // zoom dos veces. La foto sale igual en alta (takePhoto).
-  fijar.apuntando = desvio(caja) > 0.03;
+  fijar.apuntaDesde = performance.now();
+  fijar.apuntando = decidirApuntado(caja, 0);
   // Si el cuadro se sale de lo que ve la cámara, primero hay que apuntar:
   // la vista queda abierta y se marca hacia dónde mover el celular.
   const meta = fijar.apuntando ? { x: 0, y: 0, w: 1, h: 1 } : limitarAlCampo(caja);
@@ -885,15 +967,16 @@ function descongelar(ms = 160) {
   descongelarEn = setTimeout(() => { lcg.hidden = true; }, ms + 30);
 }
 
-const limitarAlCampo = (c) => ({ x: Math.min(1 - c.w, Math.max(0, c.x)), y: Math.min(1 - c.h, Math.max(0, c.y)), w: c.w, h: c.h });
-
 // Seguimiento: el objetivo se mueve con el contenido de la escena y la vista lo sigue.
 let rastreando = false;
 // Se sigue la escena solo mientras se muestra la toma o se está apuntando. Ya
 // acercado es una cámara normal con zoom: la imagen responde directo a la mano.
-const siguiendo = () => !fijar.entrado || fijar.apuntando;
+const siguiendo = () => fijar.fase === 'escaneando' || fijar.fase === 'fijando' || !fijar.entrado || fijar.apuntando;
+const moverObjetivo = () => { fijar.objetivo = { ...fijar.base, x: fijar.base.x + fijar.mov.x, y: fijar.base.y + fijar.mov.y }; };
 function rastrear(ahora) {
-  if (!siguiendo() || fuente.tipo !== 'video' || rastreando || fijar.lente || ahora - fijar.ultimoRastreo < CADA_RASTREO) return;
+  if (!siguiendo() || fuente.tipo !== 'video' || rastreando || fijar.lente || ahora - fijar.ultimoRastreo < cadaLectura(tiempos.lectura, CADA_RASTREO)) return;
+  // Mientras algo se anima (el foco que se cierra, un zoom) no se lee la cámara.
+  if (vistaMeta || (fijar.fase === 'fijado' && !fijar.entrado && ahora - fijar.presentaDesde < PRESENTA_CIERRE)) return;
   fijar.ultimoRastreo = ahora;
   const c = campo();
   const TW = RASTREO_ANCHO, TH = Math.round(RASTREO_ANCHO / proporcion());
@@ -905,20 +988,16 @@ function rastrear(ahora) {
   rastreando = true;
   const epoca = fijar.epoca;
   analista.rastrear(pixeles, TW, TH).then((mov) => {
-    if (fijar.fase !== 'fijado' || !mov || epoca !== fijar.epoca || fijar.lente || !siguiendo()) return;
-    fijar.objetivo = { ...fijar.base, x: fijar.base.x + mov.x, y: fijar.base.y + mov.y };
-    escena.sucio = true;
+    if (fijar.fase === 'libre' || !mov || epoca !== fijar.epoca || fijar.lente || !siguiendo()) return;
+    fijar.mov = mov;
+    if (fijar.fase === 'fijado') moverObjetivo();
   }).catch((e) => console.error(e)).finally(() => { rastreando = false; });
 }
 
-// Cuánto se sale el cuadro del campo de la cámara (en fracción del campo).
-function desvio(c) {
-  const m = limitarAlCampo(c);
-  return Math.max(Math.abs(c.x - m.x), Math.abs(c.y - m.y));
-}
-// Apuntando: cuando el cuadro ya entra en lo que ve la cámara, se acerca.
-function actualizarApuntado() {
-  if (!fijar.apuntando || !fijar.objetivo || desvio(fijar.objetivo) >= 0.01) return;
+// Apuntando: cuando el cuadro ya entra en lo que ve la cámara (o pasó un rato
+// y le falta poco), se acerca.
+function actualizarApuntado(ahora) {
+  if (!fijar.apuntando || !fijar.objetivo || decidirApuntado(fijar.objetivo, ahora - fijar.apuntaDesde)) return;
   fijar.apuntando = false;
   vistaMeta = limitarAlCampo(fijar.objetivo);
 }
@@ -973,16 +1052,23 @@ lc.addEventListener('pointercancel', terminarArrastre);
 
 function cicloFijar(ahora) {
   if (fijar.fase === 'escaneando') {
+    rastrear(ahora);
     escena.sucio = true; // la barrida
+  } else if (fijar.fase === 'fijando') {
+    rastrear(ahora);
   } else if (fijar.fase === 'ajustando') {
     if (!fijar.arrastre && ahora - fijar.ultimaInteraccion > 6000) fijarCuadro();
     escena.sucio = true;
   } else if (fijar.fase === 'fijado') {
     rastrear(ahora);
     if (!fijar.entrado) {
-      escena.sucio = true; // el cuadro acompaña la escena
+      // El cuadro acompaña la escena: se redibuja solo si se movió.
+      const antes = fijar.mostrado;
+      fijar.mostrado = seguirSuave(antes, fijar.objetivo, ahora, fijar.epoca);
+      const p = fijar.pintado, m = fijar.mostrado;
+      if (ahora - fijar.presentaDesde < PRESENTA_CIERRE + 50 || !p || Math.hypot((m.x - p.x) * cuadroW, (m.y - p.y) * cuadroH) > 0.4) escena.sucio = true;
       if (ahora >= fijar.presentarHasta) entrarAlCuadro();
-    } else actualizarApuntado();
+    } else actualizarApuntado(ahora);
   }
 }
 
@@ -1071,6 +1157,7 @@ function pintarEscena(ahora) {
   const W = lc.width, H = lc.height;
   cc.clearRect(0, 0, W, H);
   cc.dpr = dpr;
+  escena.nivelPintado = estado.nivel;
   dibujarGrilla(cc, W, H);
   if (k && fase !== 'fijado') {
     const hz = r.horizonte;
@@ -1089,8 +1176,9 @@ function pintarEscena(ahora) {
     const nombre = nombreToma();
     if (f.presentando) {
       // La pantalla entera se cierra sobre la toma; después, al acercar, la abre.
-      const e = suave(Math.min(1, (ahora - fijar.presentaDesde) / 550));
-      const d = aVista(vistaEntre(vista, limitarAlCampo(fijar.objetivo), e));
+      const e = suave(Math.min(1, (ahora - fijar.presentaDesde) / PRESENTA_CIERRE));
+      fijar.pintado = fijar.mostrado || fijar.objetivo;
+      const d = aVista(vistaEntre(vista, limitarAlCampo(fijar.pintado), e));
       dibujarFoco(cc, W, H, d, e > 0.6 ? nombre : '', e);
     } else if (f.apuntando) {
       const d = aVista(fijar.objetivo);
@@ -1098,7 +1186,7 @@ function pintarEscena(ahora) {
       dibujarCamino(cc, W, H, d);
       dibujarMira(cc, W, H);
       escena.sucio = true; // la línea punteada avanza
-    } else if (vistaMeta) dibujarFoco(cc, W, H, aVista(vistaMeta), '', 1);
+    } else if (vistaMeta && !(animacion && animacion.foco)) dibujarFoco(cc, W, H, aVista(vistaMeta), '', 1);
   }
   dibujarNivel(cc, W, H, estado.nivel);
   if (progreso > 0) { cc.fillStyle = COLOR.listo; cc.fillRect(0, H - 4 * dpr, W * Math.min(1, progreso), 4 * dpr); }
@@ -1218,6 +1306,7 @@ function pintarPersona(puntos, ahora) {
   const W = lc.width, H = lc.height;
   cc.clearRect(0, 0, W, H);
   cc.dpr = dpr;
+  escena.nivelPintado = estado.nivel;
   const aspecto = proporcion();
   const pose = poseElegida();
   const plantilla = pose ? PLANTILLAS.get(pose.id) : null;
