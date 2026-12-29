@@ -28,6 +28,7 @@ const ARCHIVOS_APP = [
   'iconos/favicon-32.png',
   'js/app.js',
   'js/camara.js',
+  'js/captura.js',
   'js/analisis.js',
   'js/describir.js',
   'js/detector.js',
@@ -39,6 +40,7 @@ const ARCHIVOS_APP = [
   'js/poses.js',
   'js/presets.js',
   'js/rastreo.js',
+  'js/revelado.js',
   'js/revelador.js',
   'js/trabajador.js',
 ];

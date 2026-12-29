@@ -94,6 +94,23 @@ export function aBlob(x) {
   return null;
 }
 
+// Un JPEG de canvas no dice cuándo se sacó, y Fotos lo ordenaría por el día en
+// que se guardó. Le agrega la fecha (EXIF) sin copiar ni recomprimir la imagen.
+export function conFecha(blob, fecha) {
+  const d = (n) => String(n).padStart(2, '0');
+  const texto = `${fecha.getFullYear()}:${d(fecha.getMonth() + 1)}:${d(fecha.getDate())} ${d(fecha.getHours())}:${d(fecha.getMinutes())}:${d(fecha.getSeconds())}\0`;
+  // TIFF big endian: IFD0 { DateTime, puntero a Exif } e IFD Exif { DateTimeOriginal, DateTimeDigitized }.
+  const tiff = new Uint8Array(88), v = new DataView(tiff.buffer);
+  const entrada = (p, etiqueta, tipo, n, valor) => { v.setUint16(p, etiqueta); v.setUint16(p + 2, tipo); v.setUint32(p + 4, n); v.setUint32(p + 8, valor); };
+  v.setUint32(0, 0x4d4d002a); v.setUint32(4, 8);
+  v.setUint16(8, 2); entrada(10, 0x0132, 2, 20, 68); entrada(22, 0x8769, 4, 1, 38); v.setUint32(34, 0);
+  v.setUint16(38, 2); entrada(40, 0x9003, 2, 20, 68); entrada(52, 0x9004, 2, 20, 68); v.setUint32(64, 0);
+  for (let i = 0; i < 20; i++) tiff[68 + i] = texto.charCodeAt(i);
+  const largo = 2 + 6 + tiff.length;
+  const cabeza = new Uint8Array([0xff, 0xd8, 0xff, 0xe1, largo >> 8, largo & 255, 0x45, 0x78, 0x69, 0x66, 0, 0]);
+  return new Blob([cabeza, tiff, blob.slice(2)], { type: 'image/jpeg' });
+}
+
 // ---------- IndexedDB ----------
 
 const pedido = (r) => new Promise((ok, mal) => { r.onsuccess = () => ok(r.result); r.onerror = () => mal(r.error); });
