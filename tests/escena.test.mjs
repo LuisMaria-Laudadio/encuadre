@@ -1,7 +1,8 @@
 // Tests del motor de encuadre de escenas con imágenes sintéticas.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mapaSaliencia, reforzarConObjetos, detectarHorizonte, buscarEncuadre, consejoEscena, iou, costoZoom } from '../js/escena.js';
+import { mapaSaliencia, reforzarConObjetos, detectarHorizonte, buscarEncuadre, consejoEscena, iou, costoZoom, ladoFoco, FOCO_MAX,
+} from '../js/escena.js';
 
 const W = 60, H = 80; // 3:4, como el mapa chico que arma la app
 
@@ -52,16 +53,23 @@ test('no corta a un animal por la mitad', () => {
   assert.ok(r.mejor.partes.sujeto > 0.99);
 });
 
-test('un sujeto ya bien encuadrado: no propone cambios', () => {
-  // Punto fuerte cerca de (1/3, 1/3) y con el lado mayor en la mitad del cuadro
-  // (un objeto más chico ahora pide cerrar: el lado mayor va del 45 al 65 %).
+test('el foco nunca toma casi toda la pantalla, y con el foco ya puesto no propone más cambios', () => {
   const obj = { x: 0.13, y: 0.1, w: 0.4, h: 0.48 };
   const sal = mapaSaliencia(imagen({ rects: [{ ...obj, c: [30, 60, 200] }] }), W, H);
   const objetos = [{ ...obj, score: 0.9, categoria: 'vase' }];
   reforzarConObjetos(sal, objetos);
-  const r = buscarEncuadre({ sal, objetos, zoomMax: 3 });
-  const k = consejoEscena({ resultado: r, sugerido: r.mejor, vista: { x: 0, y: 0, w: 1, h: 1 }, horizonte: null });
-  assert.equal(k.listo, true, `${k.texto} ${r.mejor.total} vs ${r.actual.total}`);
+  const desde = (vista) => { const r = buscarEncuadre({ sal, objetos, zoomMax: 3, vista }); return { r, k: consejoEscena({ resultado: r, sugerido: r.mejor, vista, horizonte: null }) }; };
+  const { r, k } = desde({ x: 0, y: 0, w: 1, h: 1 });
+  assert.ok(r.mejor.caja.w <= 0.7 + 1e-6, `ocupa ${r.mejor.caja.w}`);
+  assert.equal(k.mostrarSugerencia, true);
+  assert.equal(desde(r.mejor.caja).k.listo, true);
+});
+
+test('el tamaño del foco depende de la distancia: lo que está lejos se encuadra más cerrado', () => {
+  const lado = (h, tipo = 'objeto') => ladoFoco({ tipo, objetos: [{ x: 0.3, y: 0.3, w: h / 2, h }] });
+  assert.ok(lado(0.15) < lado(0.3) && lado(0.3) < lado(0.45));
+  assert.equal(lado(0.95), FOCO_MAX.objeto);
+  assert.equal(lado(0.95, 'persona'), FOCO_MAX.persona);
 });
 
 test('detecta el horizonte, su altura y su inclinación', () => {

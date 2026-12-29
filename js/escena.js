@@ -623,7 +623,9 @@ export const ESTILOS = {
 
 // Reconocido de verdad: seguro (más si es chiquito), que no sea un mueble del fondo ni algo cortado
 // en un borde.
-const esFirme = (o) => o.score >= (area(o) < 0.015 ? 0.65 : o.vivo ? 0.5 : 0.55) && !FONDOS.has(o.categoria) && !(tocaBorde(o) && area(o) < 0.2);
+// Una persona que llena la foto se detecta con menos confianza (le falta cuerpo), pero es el tema.
+const personaCerca = (o) => o.categoria === 'person' && o.score >= 0.4 && area(o) >= 0.2;
+const esFirme = (o) => personaCerca(o) || o.score >= (area(o) < 0.015 ? 0.65 : o.vivo ? 0.5 : 0.55) && !FONDOS.has(o.categoria) && !(tocaBorde(o) && area(o) < 0.2);
 // Masa repartida por casi todo el cuadro y con huecos: una habitación, no una cosa.
 const desparramada = (m) => !m.entera && (m.llenado < 0.45 || (m.w > 0.7 && m.h > 0.55 && m.llenado < 0.55));
 // Una detección no muy segura que es un pedazo de algo más grande y compacto
@@ -947,6 +949,16 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
 // zooms y posiciones (también algo fuera del campo, para saber hacia dónde mover
 // la cámara) y después afina alrededor de los mejores.
 // `afuera`: cuánto puede salirse del campo (fracción del lado); 0 = solo adentro.
+// El foco nunca ocupa casi toda la pantalla: como mucho esta parte del lado.
+export const FOCO_MAX = { objeto: 0.7, persona: 0.75, paisaje: 0.72 };
+// Tamaño del foco según la distancia: algo lejos se ve chico y el foco se
+// cierra sobre eso; algo cerca se ve grande y el foco se abre, hasta el tope.
+export function ladoFoco(datos) {
+  const tope = FOCO_MAX[datos.tipo] || FOCO_MAX.objeto, p = datos.objetos[0];
+  if (!p || datos.tipo === 'paisaje') return tope;
+  return Math.min(tope, Math.max(p.w, p.h) / 0.72);
+}
+
 export function buscar(datos, estilo, { zoomMax = 2, afuera = 0.25 } = {}) {
   // Paisaje (horizonte y nada de adentro): zoom moderado, hasta ×2; el
   // paisaje es parte de la foto. Detalle se acerca igual, es su gracia.
@@ -954,8 +966,13 @@ export function buscar(datos, estilo, { zoomMax = 2, afuera = 0.25 } = {}) {
   // Persona cortada por arriba o por un costado (una mano, media cara): cerrar
   // la recorta más todavía; a lo sumo un toque.
   const quien = datos.tipo === 'persona' && datos.objetos[0];
-  if (quien && (quien.y < 0.01 || quien.x < 0.01 || quien.x + quien.w > 0.99)) zoomMax = Math.min(zoomMax, Math.max(1.25, estilo.zoomMin || 1));
-  const zooms = ZOOMS.filter((z) => z >= (estilo.zoomMin || 1) - 1e-6 && z <= zoomMax + 1e-6);
+  if (quien && (quien.y < 0.01 || quien.x < 0.01 || quien.x + quien.w > 0.99)) zoomMax = Math.min(zoomMax, Math.max(1 / FOCO_MAX.persona, estilo.zoomMin || 1));
+  const lado = estilo === ESTILOS.recomendado ? ladoFoco(datos) : FOCO_MAX.persona;
+  const zoomMin = Math.min(zoomMax, Math.max(estilo.zoomMin || 1, 1 / lado));
+  // Persona u objeto: el tamaño sale de la distancia, con poco margen. Paisaje: elige la búsqueda.
+  const cerrado = estilo === ESTILOS.recomendado && datos.tipo !== 'paisaje' && datos.objetos.length;
+  const zooms = cerrado ? [1, 1.12, 1.25].map((k) => zoomMin * k).filter((z) => z <= zoomMax + 1e-6)
+    : [zoomMin, ...ZOOMS.filter((z) => z > zoomMin + 0.04 && z <= zoomMax + 1e-6)];
   // El zoom máximo de este equipo (p. ej. ×2,16) también se prueba: para un
   // sujeto chico es el que más lo acerca.
   if (zooms.length && zoomMax - zooms[zooms.length - 1] > 0.05 && zoomMax <= ZOOMS[ZOOMS.length - 1]) zooms.push(zoomMax);
@@ -1085,7 +1102,9 @@ export function consejoEscena({ resultado, sugerido, vista, horizonte, nivel = n
   const chico = dd && dd.interior && sj && sj.w * sj.h < 0.03;
   // Con un sujeto confiable (persona u objeto) cerrar sobre él ya es la mejora.
   const firme = dd && dd.tipo && dd.tipo !== 'paisaje' && confiable(dd.objetos[0], dd);
-  const mostrar = parecido < 0.85 && (estilo !== 'recomendado' || sugerido.total - actual.total >= 3 + (firme ? 1.5 : 3) * Math.max(0, z - 1));
+  // La vista es más grande que el foco que corresponde: siempre se propone cerrar.
+  const grande = z > 1.15;
+  const mostrar = parecido < 0.85 && (estilo !== 'recomendado' || grande || sugerido.total - actual.total >= 3 + (firme ? 1.5 : 3) * Math.max(0, z - 1));
   const nombre = resultado.objetos.length ? NOMBRES[resultado.objetos[0].categoria] || resultado.objetos[0].categoria : null;
 
   let texto, aviso = null;
@@ -1095,7 +1114,7 @@ export function consejoEscena({ resultado, sugerido, vista, horizonte, nivel = n
   const izq = toca && toca.x <= 0.004, der = toca && toca.x + toca.w >= 0.996;
   const cabeza = toca && toca.categoria === 'person' && toca.y <= 0.002 && toca.h > 0.35;
   const costado = toca && izq !== der && toca.w < 0.5;
-  const noEntra = resultado.objetos.length && !resultado.objetos[0].masa && e.extra !== 'textura' && sugerido.partes.sujeto < 0.95;
+  const noEntra = resultado.objetos.length && !resultado.objetos[0].masa && e.extra !== 'textura' && Math.max(sugerido.partes.sujeto, actual.partes.sujeto) < 0.95;
   if (torcido) { texto = 'Enderezá el celular'; aviso = 'torcido'; }
   else if (cabeza) { texto = 'Apuntá un poco más arriba: la cabeza queda cortada'; aviso = 'cortado'; }
   else if (costado) { texto = `Mové el celular a la ${der ? 'derecha' : 'izquierda'}: el sujeto queda cortado`; aviso = 'cortado'; }

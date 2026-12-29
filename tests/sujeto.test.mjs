@@ -218,3 +218,12 @@ test('mosaico: solo se busca más si la imagen entera no muestra un sujeto claro
   assert.equal(claro('cup', 0.8, 20, 25), false, 'chiquito');
   assert.equal(claro('dining table', 0.9, 300, 200), false, 'un mueble no es el tema');
 });
+
+test('una persona de cerca con poca confianza sigue siendo el sujeto, y el foco no le corta la cabeza', () => {
+  const p = { categoria: 'person', score: 0.46, x: 0.1, y: 0.06, w: 0.75, h: 0.94 };
+  const sal = mapaSaliencia(imagen({ rects: [{ ...p, c: [220, 90, 40] }] }), W, H);
+  reforzarConObjetos(sal, [p]);
+  const r = buscarEstilos({ sal, objetos: [p], zoomMax: 2.88, afuera: 0 });
+  assert.equal(r.datos.tipo, 'persona');
+  assert.ok(r.estilos.recomendado.caja.y <= p.y + 0.01, `empieza en ${r.estilos.recomendado.caja.y}`);
+});
