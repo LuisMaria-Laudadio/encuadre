@@ -175,6 +175,8 @@ test('doble toque: 2× y de vuelta; durante la presentación un toque acerca y n
 test('los botones de la cámara tienen nombre y se tocan en 44 px', async () => {
   await buscar(); await adentro();
   await page.tap('#botonPanel');
+  // El visor se achica para hacerle lugar al panel: se mide cuando terminó.
+  await page.waitForFunction(() => document.getElementById('cuadro').getBoundingClientRect().bottom <= document.getElementById('consejo').getBoundingClientRect().top + 1);
   const malos = await page.evaluate(() => {
     const r = [];
     for (const b of document.querySelectorAll('#camara button')) {
@@ -224,4 +226,14 @@ test('permiso negado: dice cómo arreglarlo y deja probar de nuevo', async () =>
   await esperarIA(p);
   assert.match(await p.textContent('#estadoCarga'), /permiso/);
   await p.context().close();
+});
+
+test('sacar la foto mientras se muestra la toma guarda la toma, no la vista entera', async () => {
+  await buscar();
+  const meta = await page.evaluate(() => { const { fijar } = window.encuadre; return { w: fijar.objetivo.w, entrado: fijar.entrado }; });
+  assert.ok(meta.w < 0.95 && !meta.entrado, `hacía falta una toma con zoom en presentación: ${JSON.stringify(meta)}`);
+  await page.tap('#botonDisparar');
+  await page.waitForFunction(() => document.getElementById('visor').open, null, { timeout: 15000 });
+  const zoom = await page.evaluate(() => window.encuadre.fotos[0].info.zoom);
+  assert.ok(Math.abs(zoom - 1 / meta.w) < 0.02, `zoom de la foto ${zoom}, de la toma ${1 / meta.w}`);
 });

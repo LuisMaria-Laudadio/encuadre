@@ -10,10 +10,12 @@ import { cargarDetectorObjetos, cargarDetectorPose } from './detector.js';
 import { analizar } from './encuadre.js';
 import { POSES, construirPose, compararPose } from './poses.js';
 import {
-  PRESETS, AJUSTES, EFECTOS, MARCOS, ENDEREZAR_MAX, cssFiltro, revelar, revelarPixeles, dibujarFecha, textoFecha, enmarcar, componer, efectosDe,
+  PRESETS, AJUSTES, EFECTOS, MARCOS, ENDEREZAR_MAX, cssFiltro, cssCapa, revelar, revelarPixeles, textoFecha, enmarcar, componer, efectosDe,
   enderezar, medidaRevelado, estadisticas, lookAuto, presetAuto,
 } from './presets.js';
-import { abrirGaleria, nuevoId, unir, pendientes, nombresUnicos, pedirPersistencia } from './galeria.js';
+import { revelarImagen, tomar, liberar, girar } from './revelado.js';
+import { cuartosDeGiro } from './captura.js';
+import { abrirGaleria, nuevoId, unir, pendientes, nombresUnicos, conFecha, pedirPersistencia } from './galeria.js';
 import { NOMBRES, ESTILOS } from './escena.js';
 import { opcionesEncuadre, proximaOpcion, nombrarToma, textoToma } from './opciones.js';
 import { escucharGestos } from './gestos.js';
@@ -22,8 +24,8 @@ import {
   dibujarObjetos, dibujarHorizonte, dibujarFoco, svgIcono,
 } from './dibujo.js';
 import {
-  rangoZoom, botonesZoom, escalarCaja, centrada, dentroDelCampo, recorteFoto, espejarRect,
-  tamanoSalida, grises, parecido, elegirVersion, magnitudGiro, suavizar, umbralQuieto,
+  rangoZoom, botonesZoom, escalarCaja, centrada, dentroDelCampo,
+  tamanoSalida, grises, parecido, magnitudGiro, suavizar, umbralQuieto,
   desvio, limitarAlCampo, decidirApuntado, seguirSuave, cadaLectura, transformFoco, contenida,
 } from './camara.js';
 
@@ -58,7 +60,9 @@ let capturador = null;        // ImageCapture de esa pista (foto en alta)
 const optico = { rango: null, actual: 1, pedido: 0, cola: Promise.resolve() };
 const linterna = { hay: false, prendida: false };
 // Giro del teléfono suavizado (°/s), para la antitrepidación.
-const movimiento = { giro: null, t: -1e9 };
+// `g` es la gravedad y `signo` su sentido (iOS la informa al revés que la
+// norma): dicen si el teléfono está acostado al sacar la foto.
+const movimiento = { giro: null, t: -1e9, g: null, signo: 1 };
 let ts = 0;                   // marca de tiempo creciente para MediaPipe
 let ultimoTiempoVideo = -1, imagenPendiente = false;
 const tiempos = {};           // lo que muestra el medidor de velocidad
@@ -223,7 +227,7 @@ function esperarServiceWorker() {
 avisar('Cargando el motor de visión…');
 const inicioIA = performance.now();
 const cargaObjetos = esperarServiceWorker().then(() => cargarDetectorObjetos())
-  .then((d) => { detObjetos = d; tiempos.cargaIA = performance.now() - inicioIA; avisar(navigator.onLine === false ? 'Sin internet: la app funciona igual.' : 'Listo: todo pasa en tu teléfono, sin cuenta.'); })
+  .then((d) => { detObjetos = d; tiempos.cargaIA = performance.now() - inicioIA; if (!$('estadoCarga').classList.contains('error')) avisar(navigator.onLine === false ? 'Sin internet: la app funciona igual.' : 'Listo: todo pasa en tu teléfono, sin cuenta.'); })
   .catch((e) => { console.error(e); avisar('No pude cargar el detector de objetos: igual analizo la imagen.', true); });
 // El de pose solo se carga si se usa el modo Personas.
 function pedirPose() {
@@ -430,6 +434,9 @@ function escucharMovimiento() {
     }
     const g = e.accelerationIncludingGravity;
     if (!g || g.x === null || g.y === null) return;
+    movimiento.g = { x: g.x, y: g.y };
+    // Nadie apunta con el teléfono cabeza abajo: parado, `y` dice el sentido.
+    if (Math.abs(g.y) > 7) movimiento.signo = Math.sign(g.y);
     let a = (Math.atan2(g.x, g.y) * 180) / Math.PI;
     if (a > 90) a -= 180;
     if (a < -90) a += 180;
@@ -814,7 +821,7 @@ function otraOpcion() {
   // Si ya estaba acercada, la vista va directo de un cuadro al otro.
   const directo = fijar.entrado && !fijar.apuntando;
   proponerCuadro(escena.r, { ...o, caja: deEscaneo(o.caja) });
-  fijarCuadro(directo);
+  fijarCuadro({ directo });
 }
 
 let otraPintada = '';
@@ -1224,6 +1231,8 @@ function consejoFijado() {
   const d = fijar.descripcion;
   // Retrato en que la descripción se quedó con los colores: consejo de retrato.
   if (fijar.tipo === 'persona' && !(d && /persona/.test(d.consejo || ''))) return { texto: 'Dejá los ojos cerca de la línea de arriba', listo: true, apuntando: false };
+  // "los detalles" es no saber qué hay: mejor decir solo que está bien.
+  if (d && /^detalles /.test(d.texto || '')) return { texto: '¡Buen encuadre! Sacá la foto', listo: true, apuntando: false };
   return { texto: d && d.consejo ? d.consejo : '¡Listo! Sacá la foto', listo: true, apuntando: false };
 }
 
@@ -1539,107 +1548,151 @@ const aBlob = (c, q) => new Promise((r) => c.toBlob(r, 'image/jpeg', q));
 // canalización de fotos, a la resolución del sensor, recortada igual que el
 // video. Si no está, falla, tarda o no coincide con lo que se veía, va el
 // cuadro del video, como siempre.
-let disparando = false;
+//
+// El disparador queda ocupado solo hasta que la cámara entrega la foto: elegir
+// la fuente, recortar, guardar y revelar (tomar, en js/revelado.js) va después,
+// en el worker, y mientras tanto ya se puede sacar otra. Más de EN_COLA_MAX sin
+// revelar gastarían demasiada memoria: ahí sí se espera.
+const EN_COLA_MAX = 3;
+let disparando = false, tomas = 0, enCola = 0, colaTomas = Promise.resolve();
 async function disparar() {
   if (!fuente || disparando || $('visor').open) return;
-  const [w] = dims();
+  const [w, h] = dims();
   if (!w) return;
   const boton = $('botonDisparar');
   disparando = true; boton.disabled = true;
-  let c = null, alta = null;
-  const toque = performance.now();
+  const n = ++tomas, toque = performance.now();
+  let c = null, lista = null;
   try {
-    if (fuente.tipo === 'video') await esperarQuietud();
+    const video = fuente.tipo === 'video';
+    if (video) await esperarQuietud();
     ultimoDisparo = performance.now();
-    const rec = rectFuente(), frontal = estado.frontal, zoom = zoomTotal();
-    const s = tamanoSalida(rec.w, rec.h);
+    // Mientras se muestra la toma (o se va acercando), la foto es la toma, no la vista entera.
+    if (fijar.fase === 'fijado' && fijar.objetivo && !fijar.apuntando && (!fijar.entrado || vistaMeta)) {
+      soltarAnimacion();
+      vista = limitarAlCampo(fijar.objetivo); vistaMeta = null; fijar.entrado = true;
+      colocarVista(); escena.sucio = true;
+    }
+    const rec = rectFuente(), frontal = estado.frontal, zoom = zoomTotal(), s = tamanoSalida(rec.w, rec.h);
+    // Con la pantalla en vertical y el teléfono acostado, la foto se endereza.
+    const cuartos = video && w < h ? cuartosDeGiro(movimiento.g, movimiento.signo, anguloPantalla()) : 0;
     c = nuevoLienzo(s.w, s.h);
-    const g = c.getContext('2d', { willReadFrequently: true });
+    const g = c.getContext('2d');
     if (frontal) { g.translate(c.width, 0); g.scale(-1, 1); }
     g.drawImage(fuente.el, rec.x, rec.y, rec.w, rec.h, 0, 0, c.width, c.height);
     g.setTransform(1, 0, 0, 1, 0, 0);
     const flash = $('flash');
     flash.classList.remove('on'); void flash.offsetWidth; flash.classList.add('on');
-    const estabaFijado = fijar.fase === 'fijado';
+    const fijado = fijar.fase === 'fijado' ? fijar.pedido : null;
     const info = { estilo: estado.modo === 'escena' ? ESTILOS[estado.estilo].nombre : PLANOS.find(([id]) => id === estado.plano)[1], zoom, fecha: new Date() };
-    if (fuente.tipo === 'video') {
+    if (cuartos) info.nivel = null; // el nivel es del teléfono parado
+    const foto = { presetId: estado.presetId, ajustes: {}, efectos: efectosDe(presetElegido()), marco: 'ninguno', version: 0, nombre: nombreArchivo(), miniaturas: null, info };
+    let alta = null;
+    if (video) {
       congelar(); // el instante del disparo queda en pantalla mientras llega la foto
-      alta = await fotoEnAlta(rec, frontal, referencia(rec));
+      alta = await fotoEnAlta();
     }
     tiempos.captura = performance.now() - toque;
-    disparando = false; boton.disabled = false;
-    descongelar(220);
-    const lienzo = alta || c;
-    const original = await aBlob(lienzo, 0.95);
-    if (!original) throw new Error('no se pudo codificar la foto');
-    const foto = {
-      original, presetId: estado.presetId, ajustes: {}, efectos: efectosDe(presetElegido()), marco: 'ninguno', version: 0, nombre: nombreArchivo(), miniaturas: null,
-      info: { ...info, ancho: lienzo.width, alto: lienzo.height, alta: !!alta },
-    };
-    await revelarFoto(foto, lienzo);
-    fotos.unshift(foto);
-    registrarFoto(foto);
-    actualizarGaleria(true);
-    tiempos.disparo = performance.now() - toque;
-    tiempos.foto = `${foto.info.ancho}×${foto.info.alto}${foto.info.alta ? ' (alta)' : ' (del video)'}`;
-    if (estabaFijado) { soltarFijado(); abrirVisor(0); }
+    // Una sola a la vez, en orden: la galería queda como se sacaron.
+    enCola++;
+    lista = colaTomas = colaTomas
+      .then(() => terminarToma(foto, c, { foto: alta, rec, vw: w, vh: h, frontal, cuartos, agrandar: video }))
+      .then(() => {
+        tiempos.disparo = performance.now() - toque;
+        tiempos.foto = `${foto.info.ancho}×${foto.info.alto}${foto.info.alta ? ' (alta)' : ' (del video)'}`;
+        // La foto de ✦ se muestra, salvo que ya haya otra en camino o se haya soltado.
+        if (fijado !== null && n === tomas && fijar.fase === 'fijado' && fijar.pedido === fijado) { soltarFijado(); abrirVisor(0); }
+      })
+      .catch((e) => { console.error(e); $('textoConsejo').textContent = 'No pude guardar la foto'; consejoMostrado = ''; })
+      .finally(() => { enCola--; liberar(c); });
+    if (enCola >= EN_COLA_MAX) await lista;
   } catch (e) {
     console.error(e);
     $('textoConsejo').textContent = 'No pude guardar la foto'; consejoMostrado = '';
   } finally {
     disparando = false; boton.disabled = false;
+    tiempos.libre = performance.now() - toque;
     descongelar(220);
-    // Los canvas grandes se sueltan ya (iOS limita la memoria de canvas).
-    for (const x of [c, alta]) if (x) x.width = x.height = 0;
+    if (!lista) liberar(c);
   }
+  await lista;
+  reabrirPorFoto();
 }
 
-// Imagen chica en grises de lo que muestra el video: con eso se comprueba que
-// la foto en alta sea la misma escena, con el mismo recorte y sin espejar.
-const lr = document.createElement('canvas');
-const cr = lr.getContext('2d', { willReadFrequently: true });
-function grisDe(fuenteImg, r, espejo, W, H) {
-  if (lr.width !== W || lr.height !== H) { lr.width = W; lr.height = H; }
-  cr.setTransform(1, 0, 0, 1, 0, 0);
-  if (espejo) { cr.translate(W, 0); cr.scale(-1, 1); }
-  cr.drawImage(fuenteImg, r.x, r.y, r.w, r.h, 0, 0, W, H);
-  cr.setTransform(1, 0, 0, 1, 0, 0);
-  return grises(cr.getImageData(0, 0, W, H).data);
+const anguloPantalla = () => (screen.orientation && typeof screen.orientation.angle === 'number' ? screen.orientation.angle : window.orientation || 0);
+
+// De lo que dio la cámara a la galería. `c` es el cuadro del video.
+async function terminarToma(foto, c, toma) {
+  const receta = recetaDe(foto);
+  const revelado = { receta, giro: 0, cuartos: 0, marco: 'ninguno', texto: '', fecha: +foto.info.fecha, lado: LADO_VISTA, mini: true };
+  let r = null;
+  if (revelador.lienzos) {
+    try {
+      const cuadro = await createImageBitmap(c);
+      r = await revelador.pedir({ tipo: 'tomar', toma: { ...toma, cuadro }, revelado: conTexto(revelado) ? null : revelado }, [cuadro]);
+    } catch (e) { console.warn('Revelado sin worker:', e.message); }
+  }
+  // Sin worker no se agranda: es mucha cuenta para la página.
+  if (!r) r = await tomar({ ...toma, cuadro: c, agrandar: false }, revelado, MEDIOS);
+  foto.original = r.original;
+  if (!r.blob) {
+    const bmp = await createImageBitmap(r.original);
+    try { Object.assign(r, await revelarImagen(bmp, revelado, MEDIOS)); } finally { if (bmp.close) bmp.close(); }
+  }
+  Object.assign(foto.info, { ancho: r.ancho, alto: r.alto, alta: r.alta });
+  if (r.calce) tiempos.calce = r.calce;
+  mostrarRevelada(foto, r);
+  fotos.unshift(foto);
+  registrarFoto(foto);
+  actualizarGaleria(true);
+  aliviarMemoria();
 }
-const TAM_REF = 32;
-const tamRef = (r) => [TAM_REF, Math.max(8, Math.round((TAM_REF * r.h) / r.w))];
-const referencia = (rec) => grisDe(fuente.el, rec, false, ...tamRef(rec));
 
 const conPlazo = (p, ms) => Promise.race([p, espera(ms).then(() => null)]);
 
-async function fotoEnAlta(rec, frontal, ref) {
+// takePhoto() con cuidado, por los Safari anteriores a 27.3:
+// - va en la misma cola que la lente y la linterna: si se superponen, la cámara
+//   se reconfigura en el medio;
+// - la primera foto de cada pista prepara la salida y tarda más: más plazo;
+// - vencido el plazo la captura sigue viva: no se pide otra hasta que termine;
+// - un error pasajero dejaba takePhoto fallando para siempre en esa pista: se
+//   reabre la cámara apenas se pueda, y si vuelve a fallar no se insiste más.
+const alta = { viva: null, fallas: 0, reabrir: false };
+async function fotoEnAlta() {
   const t = pista;
-  if (!t || t.readyState !== 'live' || !('ImageCapture' in window)) return null;
-  let bmp = null;
+  if (!t || t.readyState !== 'live' || !('ImageCapture' in window) || alta.viva || alta.reabrir || alta.fallas >= 2) return null;
+  if ((await conPlazo(optico.cola.then(() => 'libre', () => 'libre'), 1500)) !== 'libre' || t !== pista) return null;
   try {
-    if (!capturador || capturador.track !== t) capturador = new ImageCapture(t);
+    const primera = !capturador || capturador.track !== t;
+    if (primera) capturador = new ImageCapture(t);
     // Sin imageWidth/imageHeight: así iOS no reconfigura la cámara.
-    const blob = await conPlazo(capturador.takePhoto(), 1500);
-    if (!blob || t !== pista) return null;
-    bmp = await createImageBitmap(blob, { imageOrientation: 'from-image' }).catch(() => createImageBitmap(blob));
-    const [vw, vh] = dims();
-    const r = recorteFoto(rec, { w: vw, h: vh }, { w: bmp.width, h: bmp.height });
-    if (!r || r.w < rec.w * 0.98) return null; // girada, o no gana resolución
-    // La frontal puede venir espejada respecto del video: se prueban las dos.
-    const [W, H] = tamRef(rec);
-    const versiones = [{ espejo: false, r, gris: grisDe(bmp, r, false, W, H) }];
-    if (frontal) { const m = espejarRect(r, bmp.width); versiones.push({ espejo: true, r: m, gris: grisDe(bmp, m, true, W, H) }); }
-    const v = elegirVersion(ref, versiones);
-    if (!v) { console.warn('La foto en alta no coincide con el video: uso el cuadro del video'); return null; }
-    const s = tamanoSalida(v.r.w, v.r.h);
-    const c = nuevoLienzo(s.w, s.h), g = c.getContext('2d', { willReadFrequently: true });
-    if (frontal !== v.espejo) { g.translate(c.width, 0); g.scale(-1, 1); }
-    g.drawImage(bmp, v.r.x, v.r.y, v.r.w, v.r.h, 0, 0, s.w, s.h);
-    return c;
+    const p = capturador.takePhoto();
+    alta.viva = p;
+    const fin = p.then(() => { alta.fallas = 0; }, (e) => {
+      // Con la pista cortada (se giró la cámara o se fue a otra app) no es culpa de takePhoto.
+      if (t !== pista || t.readyState !== 'live') return;
+      alta.fallas++; alta.reabrir = alta.fallas < 2;
+      console.warn(alta.reabrir ? 'takePhoto falló: reabro la cámara' : 'takePhoto volvió a fallar: uso el video', e);
+    }).finally(() => { alta.viva = null; });
+    optico.cola = Promise.race([fin, espera(6000)]);
+    const blob = await conPlazo(p, primera ? 3000 : 1500);
+    return blob && t === pista ? blob : null;
   } catch (e) {
     console.warn('takePhoto no anduvo: uso el cuadro del video', e);
     return null;
-  } finally { if (bmp && bmp.close) bmp.close(); }
+  }
+}
+
+// Reabre la cámara después de una falla de takePhoto, cuando no molesta: con el
+// visor abierto (no se ve) o con la cámara suelta y quieta.
+function reabrirPorFoto() {
+  if (!alta.reabrir) return;
+  if (!fuente || fuente.tipo !== 'video' || !pista) { alta.reabrir = false; return; }
+  const libre = $('visor').open || (fijar.fase === 'libre' && !vistaMeta && !document.hidden);
+  if (disparando || enCola || reabriendo || !libre) { setTimeout(reabrirPorFoto, 700); return; }
+  alta.reabrir = false;
+  congelar();
+  reabrir().finally(() => descongelar(220));
 }
 
 // Antitrepidación: si el teléfono se está moviendo, espera hasta 400 ms a que
@@ -1665,7 +1718,7 @@ function textoMarco(f) {
 const lookDe = (f) => (f.presetId === 'auto' ? presetAuto(f.auto || {}) : PRESETS.find((p) => p.id === f.presetId) || PRESETS[0]);
 const recetaDe = (f) => componer(lookDe(f), f.ajustes, f.efectos);
 // Sin look, ajustes, efectos ni marco: la foto grande es el original tal cual.
-const esCruda = (f) => { const p = recetaDe(f); return !p.filtros.length && !p.vineta && !p.grano && !p.fecha && f.marco === 'ninguno' && !f.ajustes.enderezar; };
+const esCruda = (f) => { const p = recetaDe(f); return !p.filtros.length && !p.vineta && !p.grano && !p.fecha && f.marco === 'ninguno' && !f.ajustes.enderezar && !f.ajustes.cuartos; };
 
 // ---------- Revelado ----------
 // El editor muestra la foto revelada al tamaño de la pantalla (LADO_VISTA), no
@@ -1676,11 +1729,12 @@ const esCruda = (f) => { const p = recetaDe(f); return !p.filtros.length && !p.v
 // apenas se usa, y nada pasa de 16 MP (medidaRevelado).
 
 const LADO_VISTA = Math.min(2048, Math.round(Math.max(screen.width || 0, screen.height || 0, innerWidth, innerHeight) * Math.min(devicePixelRatio || 1, 2)));
-const LADO_MINI = 240, LADO_PREVIA = 540;
-const liberar = (c) => { if (c && c.getContext) { c.width = 0; c.height = 0; } };
+const LADO_PREVIA = 540;
 
 const revelador = (() => {
   let w = null, roto = typeof Worker === 'undefined', sig = 0;
+  // Con OffscreenCanvas (iOS 16.4+) el worker hace todo; sin él, solo la cuenta.
+  let lienzos = typeof OffscreenCanvas !== 'undefined' && !!OffscreenCanvas.prototype.convertToBlob;
   const enCurso = new Map();
   const fallar = () => {
     roto = true;
@@ -1696,93 +1750,86 @@ const revelador = (() => {
         const p = enCurso.get(e.data.id);
         if (!p) return;
         enCurso.delete(e.data.id); clearTimeout(p.tope);
-        if (e.data.error) p.mal(new Error(e.data.error)); else p.ok(e.data.buffer);
+        if (!e.data.error) { p.ok(e.data.resultado); return; }
+        if (p.lienzo) lienzos = false; // no pudo con el canvas: las próximas, acá
+        p.mal(new Error(e.data.error));
       };
       w.onerror = (e) => { if (e.preventDefault) e.preventDefault(); console.warn('Revelado sin worker:', e.message || 'no cargó'); fallar(); };
     } catch { roto = true; }
   };
+  const pedir = (pedido, transferir = []) => {
+    if (!roto && !w) crear();
+    if (roto) return Promise.reject(new Error('sin worker'));
+    const id = ++sig;
+    return new Promise((ok, mal) => {
+      const tope = setTimeout(() => { enCurso.delete(id); mal(new Error('el revelado tardó demasiado')); }, 30000);
+      enCurso.set(id, { ok, mal, tope, lienzo: !!pedido.tipo });
+      try { w.postMessage({ ...pedido, id }, transferir); } catch (e) { clearTimeout(tope); enCurso.delete(id); mal(e); }
+    });
+  };
   return {
     get anda() { return !roto; },
-    procesar(buffer, ancho, alto, preset) {
-      if (!roto && !w) crear();
-      if (roto) return Promise.reject(new Error('sin worker'));
-      const id = ++sig;
-      return new Promise((ok, mal) => {
-        const tope = setTimeout(() => { enCurso.delete(id); mal(new Error('el revelado tardó demasiado')); }, 30000);
-        enCurso.set(id, { ok, mal, tope });
-        w.postMessage({ id, buffer, w: ancho, h: alto, preset }, [buffer]);
-      });
-    },
+    get lienzos() { return !roto && lienzos; },
+    pedir,
   };
 })();
+// Las letras (fecha y marcos) se dibujan siempre en la página: las tipografías
+// del sistema pueden no estar en el worker.
+const conTexto = (o) => o.receta.fecha || o.marco !== 'ninguno';
 
-// Revela un canvas en el lugar. En el worker si anda; si no (o si falla), acá.
-async function revelarLienzo(c, preset, fecha) {
-  const g = c.getContext('2d', { willReadFrequently: true });
-  const W = c.width, H = c.height;
-  let hecho = false;
-  if (revelador.anda && W * H > 300000) {
-    try {
-      const buf = await revelador.procesar(g.getImageData(0, 0, W, H).data.buffer, W, H, preset);
-      g.putImageData(new ImageData(new Uint8ClampedArray(buf), W, H), 0, 0);
-      hecho = true;
-    } catch { /* lo hace este hilo: el canvas sigue intacto */ }
-  }
-  if (!hecho) {
+// Los medios de js/revelado.js en la página. La cuenta de color va al worker si
+// anda; si no (o si falla), acá.
+const MEDIOS = {
+  crear: nuevoLienzo,
+  aBlob,
+  async pixeles(c, preset) {
+    const g = c.getContext('2d', { willReadFrequently: true }), W = c.width, H = c.height;
+    if (revelador.anda && W * H > 300000) {
+      try {
+        const buf = g.getImageData(0, 0, W, H).data.buffer;
+        g.putImageData(new ImageData(new Uint8ClampedArray(await revelador.pedir({ buffer: buf, w: W, h: H, preset }, [buf])), W, H), 0, 0);
+        return;
+      } catch { /* lo hace este hilo: el canvas sigue intacto */ }
+    }
     const img = g.getImageData(0, 0, W, H);
     revelarPixeles(img.data, W, H, preset);
     g.putImageData(img, 0, 0);
-  }
-  if (preset.fecha) dibujarFecha(g, W, H, fecha);
-}
+  },
+};
 
-// Revela la foto desde el original (o desde `fuente`, un canvas o bitmap) a lo
-// sumo de `lado` px. Devuelve { blob, mini }, o null si mientras tanto hubo
-// otro cambio (otra versión) y este resultado ya no sirve.
-async function revelarA(foto, lado, fuenteLienzo = null, conMini = false) {
+// Revela la foto desde el original a lo sumo de `lado` px. Devuelve { blob,
+// mini }, o null si mientras tanto hubo otro cambio (otra versión) y este
+// resultado ya no sirve.
+async function revelarA(foto, lado, mini = false) {
   const version = foto.version;
-  let bmp = fuenteLienzo;
-  if (!bmp) bmp = await createImageBitmap(foto.original);
-  const cerrar = () => { if (!fuenteLienzo && bmp.close) bmp.close(); };
-  if (foto.version !== version) { cerrar(); return null; }
-  const preset = recetaDe(foto), marco = foto.marco, texto = textoMarco(foto), giro = foto.ajustes.enderezar || 0;
-  const m = medidaRevelado(bmp.width, bmp.height, lado, marco !== 'ninguno' ? 1.35 : 1);
-  let c = nuevoLienzo(m.w, m.h);
-  const g = c.getContext('2d', { willReadFrequently: true });
-  g.imageSmoothingQuality = 'high';
-  g.drawImage(bmp, 0, 0, m.w, m.h);
-  cerrar();
-  if (giro) { const r = enderezar(c, giro, nuevoLienzo); liberar(c); c = r; }
-  await revelarLienzo(c, preset, foto.info.fecha);
-  if (foto.version !== version) { liberar(c); return null; }
-  if (marco !== 'ninguno') { const r = enmarcar(c, texto, nuevoLienzo, marco); liberar(c); c = r; }
-  const blob = await aBlob(c, 0.92);
-  let mini = null;
-  if (conMini && blob) {
-    const k = medidaRevelado(c.width, c.height, LADO_MINI);
-    const cm2 = nuevoLienzo(k.w, k.h);
-    const g2 = cm2.getContext('2d');
-    g2.imageSmoothingQuality = 'high';
-    g2.drawImage(c, 0, 0, k.w, k.h);
-    mini = await aBlob(cm2, 0.8);
-    liberar(cm2);
+  const o = { receta: recetaDe(foto), giro: foto.ajustes.enderezar || 0, cuartos: foto.ajustes.cuartos || 0, marco: foto.marco, texto: textoMarco(foto), fecha: +foto.info.fecha, lado, mini };
+  let r = null;
+  if (revelador.lienzos && !conTexto(o)) {
+    try { r = await revelador.pedir({ tipo: 'revelar', original: foto.original, revelado: o }); } catch (e) { console.warn('Revelado sin worker:', e.message); }
   }
-  liberar(c);
-  if (!blob) throw new Error('no pude armar la imagen');
-  return foto.version === version ? { blob, mini } : null;
+  if (foto.version !== version) return null;
+  if (!r) {
+    const bmp = await createImageBitmap(foto.original);
+    try { r = foto.version === version ? await revelarImagen(bmp, o, MEDIOS) : null; } finally { if (bmp.close) bmp.close(); }
+  }
+  return foto.version === version ? r : null;
 }
 
-// La foto del editor (tamaño pantalla) y su miniatura. true si quedó al día.
-async function revelarFoto(foto, lienzo = null) {
-  const r = await revelarA(foto, LADO_VISTA, lienzo, true);
-  if (!r) return false;
+// Deja puesto lo que se reveló: la foto del editor (tamaño pantalla) y su miniatura.
+function mostrarRevelada(foto, r) {
   if (foto.url) URL.revokeObjectURL(foto.url);
   if (foto.miniUrl) URL.revokeObjectURL(foto.miniUrl);
   foto.url = URL.createObjectURL(r.blob);
   if (r.mini) { foto.mini = r.mini; foto.miniUrl = URL.createObjectURL(r.mini); } else foto.miniUrl = null;
   foto.vistaVersion = foto.version;
-  if (esCruda(foto)) { foto.blob = foto.original; foto.blobVersion = foto.version; } else programarCompleta(foto);
-  return true;
+  if (esCruda(foto)) { foto.blob = foto.original; foto.blobVersion = foto.version; }
+}
+
+// true si quedó al día.
+async function revelarFoto(foto) {
+  const r = await revelarA(foto, LADO_VISTA, true);
+  if (r) mostrarRevelada(foto, r);
+  return !!r;
 }
 
 // La foto grande, para guardar o compartir. Espera a que quede al día.
@@ -1793,21 +1840,37 @@ async function completa(f) {
     if (!f.completando || f.completando.version !== f.version) {
       const version = f.version;
       const p = revelarA(f, Infinity).then((r) => { if (r && f.version === version) { f.blob = r.blob; f.blobVersion = version; } });
-      f.completando = { version, p: p.catch((e) => { f.completando = null; throw e; }) };
+      const c = f.completando = { version, p: p.finally(() => { if (f.completando === c) f.completando = null; }) };
     }
     await f.completando.p;
   }
 }
 
-// Revela la grande en segundo plano un rato después del último retoque (solo
-// con worker: sin worker trabaría la interfaz, y se hace al guardar).
+// Revela la grande de la foto que se está mirando, en segundo plano y un rato
+// después del último retoque, para que al tocar Guardar ya esté (solo con
+// worker: sin worker trabaría la interfaz, y se hace al guardar). Al sacarla no:
+// quizás se retoca, y mientras tanto demoraría la foto siguiente.
 let colaCompleta = Promise.resolve();
+const mirando = (f) => $('visor').open && fotos[fotoActual] === f;
 function programarCompleta(f) {
   clearTimeout(f.temporizador);
-  if (!revelador.anda) return;
+  if (!revelador.anda || (f.blob && f.blobVersion === f.version)) return;
   f.temporizador = setTimeout(() => {
-    colaCompleta = colaCompleta.then(() => (fotos.includes(f) ? completa(f) : null)).catch((e) => console.warn('Revelado grande:', e.message));
-  }, 1500);
+    colaCompleta = colaCompleta.then(() => (mirando(f) ? completa(f) : null)).catch((e) => console.warn('Revelado grande:', e.message));
+  }, 1000);
+}
+
+// Con muchas fotos, en memoria quedan reveladas solo la que se mira y sus
+// vecinas; las demás, su miniatura. Se vuelven a revelar al llegar a ellas.
+function aliviarMemoria() {
+  const centro = $('visor').open ? fotoActual : 0;
+  fotos.forEach((f, i) => {
+    if (Math.abs(i - centro) <= 2 || f.revelando || f.completando) return;
+    if (f.url && f.miniUrl) { URL.revokeObjectURL(f.url); f.url = null; }
+    if (f.blob && f.blob !== f.original) f.blob = null;
+    soltarPrevia(f);
+    f.miniaturas = null;
+  });
 }
 
 // Las fotos cargadas de la galería se revelan recién cuando hacen falta.
@@ -1828,10 +1891,12 @@ async function asegurarPrevia(f) {
     f.previaLista = (async () => {
       const bmp = await createImageBitmap(f.original);
       const m = medidaRevelado(bmp.width, bmp.height, LADO_PREVIA);
-      const c = nuevoLienzo(m.w, m.h), g = c.getContext('2d');
+      let c = nuevoLienzo(m.w, m.h);
+      const g = c.getContext('2d');
       g.imageSmoothingQuality = 'high';
       g.drawImage(bmp, 0, 0, m.w, m.h);
       if (bmp.close) bmp.close();
+      if (f.ajustes.cuartos) { const r = girar(c, f.ajustes.cuartos, nuevoLienzo); liberar(c); c = r; }
       f.previa = c;
       return c;
     })().finally(() => { f.previaLista = null; });
@@ -1877,10 +1942,37 @@ function registrarFoto(foto) {
   // Con el visor abierto (disparo automático), la lista se corrió un lugar.
   if ($('visor').open && fotos[0] === foto && fotos.length > 1) { fotoActual++; pintarVisor(); }
   if (!persistenciaPedida) { persistenciaPedida = true; pedirPersistencia(); }
-  galeria.agregar(foto).then(async (ok) => {
-    if (!ok && (await galeria.disponible())) avisoGaleria = 'No hubo lugar para guardar la última foto en la app: guardala en Fotos.';
-  });
+  asentar(foto);
   actualizarGaleria();
+}
+
+// Escribe la foto en el teléfono. Si no hay lugar, la foto sigue en memoria
+// (se puede ver, editar y mandar a Fotos), se avisa en el momento y se vuelve a
+// intentar cuando se borra otra o se guardan en Fotos.
+async function asentar(foto) {
+  const ok = await galeria.agregar(foto);
+  foto.sinLugar = !ok && (await galeria.disponible());
+  if (foto.sinLugar) {
+    avisoGaleria = `No hay lugar en el teléfono: ${fotos.filter((f) => f.sinLugar).length > 1 ? 'las últimas fotos se pierden' : 'la última foto se pierde'} si cerrás la app. Guardá en Fotos o borrá algunas.`;
+    avisarArriba('Sin lugar para guardar: mandala a Fotos');
+  }
+}
+async function reintentarSinLugar() {
+  for (const f of fotos.filter((x) => x.sinLugar)) { await asentar(f); if (f.sinLugar) return; }
+}
+
+// Un aviso corto sobre el visor de la cámara.
+let topeAviso = 0;
+function avisarArriba(texto) {
+  let a = $('avisoFoto');
+  if (!a) {
+    a = document.createElement('div');
+    a.id = 'avisoFoto'; a.className = 'tip-pose'; a.setAttribute('role', 'status'); a.style.bottom = '58px';
+    $('cuadro').append(a);
+  }
+  a.textContent = texto; a.hidden = false;
+  clearTimeout(topeAviso);
+  topeAviso = setTimeout(() => { a.hidden = true; }, 6000);
 }
 
 async function cargarGaleria() {
@@ -1928,6 +2020,7 @@ function irAFoto(i, dir = 0) {
   $('visorNota').textContent = '';
   desarmarBorrar();
   pintarVisor();
+  aliviarMemoria();
   const img = $('visorImagen');
   if (dir) { img.classList.remove('desde-der', 'desde-izq'); void img.offsetWidth; img.classList.add(dir > 0 ? 'desde-der' : 'desde-izq'); }
 }
@@ -1991,10 +2084,17 @@ function pintarVisor() {
       pintarVisor();
     });
   }
+  else programarCompleta(f);
   const tira = $('visorTira');
   tira.hidden = fotos.length < 2;
-  tira.innerHTML = fotos.map((_, i) => `<button type="button" data-i="${i}" aria-label="Foto ${i + 1}" ${i === fotoActual ? 'aria-current="true"' : ''}></button>`).join('');
-  tira.querySelectorAll('button').forEach((b) => { const x = fotos[+b.dataset.i]; b.style.backgroundImage = `url("${x.miniUrl || x.url}")`; });
+  // Los botones se rehacen solo si cambió la cantidad: con cientos de fotos,
+  // volver a armar la tira en cada toque trababa el editor.
+  if (tira.children.length !== fotos.length) tira.innerHTML = fotos.map((_, i) => `<button type="button" data-i="${i}" aria-label="Foto ${i + 1}"></button>`).join('');
+  [...tira.children].forEach((b, i) => {
+    const u = fotos[i].miniUrl || fotos[i].url || '';
+    if (b.dataset.u !== u) { b.dataset.u = u; b.style.backgroundImage = u ? `url("${u}")` : ''; }
+    if ((i === fotoActual) !== b.hasAttribute('aria-current')) { if (i === fotoActual) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current'); }
+  });
   const actual = tira.querySelector('[aria-current]');
   if (actual && actual.scrollIntoView) actual.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   $('visorTitulo').textContent = fotos.length > 1 ? `${fotoActual + 1} de ${fotos.length}` : 'Foto';
@@ -2003,7 +2103,7 @@ function pintarVisor() {
   const n = pendientes(fotos).length;
   $('visorPendientes').hidden = n === 0 || fotos.length < 2;
   $('visorPendientesTexto').textContent = `${n} sin guardar en Fotos`;
-  $('visorGuardarTodas').textContent = n === fotos.length ? 'Guardar todas' : n === 1 ? 'Guardarla' : `Guardar las ${n}`;
+  $('visorGuardarTodas').textContent = n > LOTE ? `Guardar ${LOTE}` : n === fotos.length ? 'Guardar todas' : n === 1 ? 'Guardarla' : `Guardar las ${n}`;
   const p = editor.pestana;
   $('visorPestanas').querySelectorAll('button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.pestana === p)));
   $('visorLooks').hidden = p !== 'looks';
@@ -2024,6 +2124,7 @@ function pintarVisor() {
     let html = lista.map((x) => `<button type="button" class="chip${tocado(x) ? ' tocado' : ''}" data-opcion="${x.id}" aria-pressed="${x.id === sel}">${x.nombre}</button>`).join('');
     const auto = sel === 'enderezar' ? anguloAuto(f) : null;
     if (auto !== null) html += `<button type="button" class="chip accion" data-opcion="enderezar-auto" aria-pressed="${f.ajustes.enderezar === auto}" aria-label="Enderezar con el nivel de la cámara">Auto</button>`;
+    if (sel === 'enderezar') html += '<button type="button" class="chip accion" data-opcion="girar" aria-label="Girar un cuarto de vuelta">Girar 90°</button>';
     $('visorOpciones').innerHTML = html;
     const d = $('visorDeslizador');
     d.hidden = sel === 'fecha';
@@ -2064,6 +2165,8 @@ async function retocar(cambio, anotar = true) {
   const f = fotos[fotoActual];
   if (!f) return;
   if (anotar) anotarHistorial(f);
+  // Girada, la copia chica y las miniaturas de los looks ya no sirven.
+  if (cambio.ajustes && (cambio.ajustes.cuartos || 0) !== (f.ajustes.cuartos || 0)) { soltarPrevia(f); f.miniaturas = null; }
   Object.assign(f, cambio, { guardada: false });
   const v = ++f.version;
   f.blob = null; // la grande se vuelve a revelar (ver completa)
@@ -2091,7 +2194,7 @@ function moverDeslizador(final) {
   else f.efectos = { ...f.efectos, [editor.efecto]: v };
   $('visorLookNombre').textContent = rotuloEditor(f);
   if (final) { editor.arrastrando = false; retocar({}, false); }
-  else { f.version++; f.blob = null; pedirPrevia(); }
+  else { f.version++; f.blob = null; clearTimeout(f.temporizador); pedirPrevia(); }
 }
 
 function elegirOpcion(id) {
@@ -2099,6 +2202,10 @@ function elegirOpcion(id) {
   if (id === 'enderezar-auto') {
     const a = anguloAuto(f);
     retocar({ ajustes: { ...f.ajustes, enderezar: f.ajustes.enderezar === a ? 0 : a } });
+    return;
+  }
+  if (id === 'girar') {
+    retocar({ ajustes: { ...f.ajustes, cuartos: ((f.ajustes.cuartos || 0) + 1) % 4 } });
     return;
   }
   if (editor.pestana === 'ajustes') { editor.ajuste = id; pintarVisor(); return; }
@@ -2144,10 +2251,14 @@ async function guardarVarias(lista) {
     const listas = lista.every((f) => (f.blob && f.blobVersion === f.version) || esCruda(f));
     if (!listas) nota.textContent = varias ? `Preparando ${lista.length} fotos…` : 'Preparando la foto…';
     const blobs = [];
-    for (const f of lista) blobs.push(await completa(f));
+    for (const f of lista) {
+      if (!listas && varias) nota.textContent = `Preparando ${blobs.length + 1} de ${lista.length}…`;
+      blobs.push(await completa(f));
+    }
     const nombres = nombresUnicos(lista.map((f) => f.nombre));
-    const archivos = blobs.map((b, i) => new File([b], nombres[i], { type: 'image/jpeg' }));
+    const archivos = blobs.map((b, i) => new File([conFecha(b, lista[i].info.fecha)], nombres[i], { type: 'image/jpeg' }));
     if (navigator.canShare && navigator.canShare({ files: archivos })) {
+      nota.textContent = varias ? `Elegí "Guardar ${lista.length} imágenes" para mandarlas a Fotos.` : 'Elegí "Guardar imagen" para mandarla a Fotos.';
       try { await navigator.share({ files: archivos }); }
       catch (e) {
         if (e.name === 'AbortError') { nota.textContent = ''; return; }
@@ -2156,7 +2267,8 @@ async function guardarVarias(lista) {
         throw e;
       }
       marcarGuardadas(lista);
-      nota.textContent = varias ? `En iPhone elegí "Guardar ${lista.length} imágenes" para mandarlas a Fotos.` : 'En iPhone elegí "Guardar imagen" para mandarla a Fotos.';
+      const faltan = pendientes(fotos).length;
+      nota.textContent = varias && faltan ? `Van ${lista.length}. Quedan ${faltan} sin guardar.` : varias ? 'Fotos compartidas.' : 'Foto compartida.';
       return;
     }
     for (let i = 0; i < archivos.length; i++) { if (i) await espera(400); descargar(archivos[i]); }
@@ -2164,11 +2276,17 @@ async function guardarVarias(lista) {
     nota.textContent = varias ? `Descargadas: ${lista.length} fotos.` : 'Descargada como ' + nombres[0];
   } catch (e) {
     nota.textContent = 'No se pudo guardar: ' + e.message;
-  } finally { guardando = false; }
+  } finally {
+    guardando = false;
+    // Las que esperan el segundo toque se quedan; las ya compartidas, se sueltan.
+    if (lista.every((f) => f.guardada)) aliviarMemoria();
+  }
 }
 
 const guardarFoto = () => guardarVarias([fotos[fotoActual]]);
-const guardarTodas = () => guardarVarias(pendientes(fotos));
+// De a LOTE: para compartir, el navegador tiene todos los archivos en memoria.
+const LOTE = 12;
+const guardarTodas = () => guardarVarias(pendientes(fotos).slice(0, LOTE));
 
 // Borrar pide un segundo toque: ahora la foto se borra también del teléfono.
 let borrarArmado = 0, borrarTope = null;
@@ -2189,7 +2307,7 @@ function borrarFoto() {
   const [f] = fotos.splice(fotoActual, 1);
   f.version++; // corta lo que se esté revelando
   clearTimeout(f.temporizador);
-  galeria.borrar(f.id);
+  galeria.borrar(f.id).then(reintentarSinLugar);
   for (const u of [f.url, f.miniUrl]) if (u) URL.revokeObjectURL(u);
   soltarPrevia(f);
   actualizarGaleria();
@@ -2285,7 +2403,7 @@ function armarControles() {
   $('botonGaleria').addEventListener('click', () => abrirVisor(0));
   $('inicioFotos').addEventListener('click', () => abrirVisor(0));
   $('visorCerrar').addEventListener('click', () => $('visor').close());
-  $('visor').addEventListener('close', () => { fotos.forEach(soltarPrevia); editor.arrastrando = false; desarmarBorrar(); });
+  $('visor').addEventListener('close', () => { fotos.forEach(soltarPrevia); aliviarMemoria(); editor.arrastrando = false; desarmarBorrar(); });
   $('visorDeshacer').addEventListener('click', deshacer);
   $('visorGuardarTodas').addEventListener('click', guardarTodas);
   $('visorBorrar').addEventListener('click', borrarFoto);
@@ -2344,7 +2462,10 @@ async function cambiarLinterna() {
   if (!pista || !linterna.hay) return;
   const prender = !linterna.prendida;
   try {
-    await pista.applyConstraints(restricciones({ torch: prender }));
+    // En la misma cola que la lente y la foto: a la vez se pisan.
+    const t = pista, p = optico.cola.then(() => t.applyConstraints(restricciones({ torch: prender })));
+    optico.cola = p.catch(() => {});
+    await p;
     linterna.prendida = prender;
   } catch (e) { console.warn('No pude usar la linterna', e); }
   pintarLinterna();
@@ -2396,7 +2517,8 @@ function pintarControles() {
 
   const preset = presetElegido();
   vivo.style.filter = cssFiltro(preset);
-  $('vineta').style.opacity = preset.vineta;
+  $('vineta').style.background = cssCapa(preset);
+  $('vineta').style.opacity = 1;
   $('fechaPrevia').hidden = !preset.fecha;
   $('fechaPrevia').textContent = textoFecha(new Date());
 }

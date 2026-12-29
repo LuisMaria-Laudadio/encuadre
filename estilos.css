@@ -123,11 +123,11 @@ button:focus-visible, label:focus-within { outline: 2px solid var(--guia); outli
 .estado.listo .puntaje { background: rgba(48,209,88,.18); color: var(--listo); }
 
 .controles { padding: 4px 0 calc(8px + var(--sa-b)); display: grid; gap: 6px; }
-.panel { display: grid; gap: 8px; padding: 4px 0 6px; }
-.fila-scroll { display: flex; gap: 8px; overflow-x: auto; padding: 6px 14px; margin: -6px 0; scroll-padding: 0 14px; scroll-snap-type: x proximity; scrollbar-width: none; }
+.panel { display: grid; gap: 12px; padding: 4px 0 6px; }
+.fila-scroll { display: flex; gap: 8px; overflow-x: auto; padding: 5px 14px; margin: -5px 0; scroll-padding: 0 14px; scroll-snap-type: x proximity; scrollbar-width: none; }
 .fila-scroll::-webkit-scrollbar { display: none; }
 .fila-scroll > * { flex: none; scroll-snap-align: start; }
-.chip { --mas: -6px -4px; border: 0; background: var(--gris1); border-radius: 999px; min-height: 34px; padding: 0 12px; font-size: 13px; font-weight: 500; white-space: nowrap; color: var(--ink); }
+.chip { --mas: -5px -4px; border: 0; background: var(--gris1); border-radius: 999px; min-height: 34px; padding: 0 12px; font-size: 13px; font-weight: 500; white-space: nowrap; color: var(--ink); }
 .chip[aria-pressed="true"] { background: var(--guia); color: #000; font-weight: 600; }
 #estilos .chip.apagado { color: rgba(235,235,245,.5); }
 .presets .chip.sugerido::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: var(--guia); vertical-align: middle; }

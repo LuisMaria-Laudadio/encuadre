@@ -106,7 +106,7 @@ export function crearAnalizador() {
       // Tipo de escena: 'persona', 'objeto' o 'paisaje' (cambia cómo se encuadra).
       tipo: res.datos.tipo || 'paisaje',
       horizonte, estilo: id, sugerido: simple(sugerido), estilos, disponibles: res.disponibles, consejo,
-      preset: sugerirPreset(sal.color), brillo: sal.brillo, vista, ms: Date.now() - t0,
+      preset: sugerirPreset(sal.color, res.datos.tipo), brillo: sal.brillo, vista, ms: Date.now() - t0,
     };
   }
 

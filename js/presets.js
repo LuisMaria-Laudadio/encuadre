@@ -4,25 +4,41 @@
 // píxel. Así lo que ves en vivo es lo que se guarda, también en Safari, que no
 // soporta `ctx.filter` en canvas.
 
+// `velo` es una capa de color semitransparente encima de todo: levanta las
+// sombras hacia ese color y apenas tiñe los blancos, como el papel y el rollo.
+// Con eso se le da temperatura a un look sin girar los tonos (hue-rotate
+// arruinaba la piel) y sin quemar: con cada look, el blanco puro sigue siendo
+// blanco o apenas teñido, nunca se pasa (ver tests/looks.test.mjs).
 export const PRESETS = [
   { id: 'natural', nombre: 'Natural', filtros: [], vineta: 0, grano: 0 },
-  { id: 'dorado', nombre: 'Dorado', filtros: [['sepia', 0.22], ['saturate', 1.25], ['contrast', 1.06], ['brightness', 1.04]], vineta: 0.25, grano: 0 },
-  { id: 'film', nombre: 'Film 98', filtros: [['contrast', 0.9], ['saturate', 0.85], ['sepia', 0.2], ['hue-rotate', -8], ['brightness', 1.07]], vineta: 0.2, grano: 0.1, fecha: true },
-  { id: 'mar', nombre: 'Mar', filtros: [['saturate', 1.15], ['hue-rotate', 8], ['contrast', 1.05], ['brightness', 1.02]], vineta: 0.12, grano: 0 },
-  { id: 'bosque', nombre: 'Bosque', filtros: [['saturate', 1.12], ['hue-rotate', -10], ['contrast', 1.08], ['brightness', 0.97]], vineta: 0.22, grano: 0.03 },
-  { id: 'niebla', nombre: 'Niebla', filtros: [['contrast', 0.78], ['saturate', 0.7], ['sepia', 0.08], ['brightness', 1.12]], vineta: 0, grano: 0.05 },
-  { id: 'mate', nombre: 'Mate', filtros: [['contrast', 0.82], ['brightness', 1.1], ['saturate', 0.9]], vineta: 0, grano: 0.04 },
-  { id: 'bn', nombre: 'B y N', filtros: [['grayscale', 1], ['contrast', 1.25], ['brightness', 1.02]], vineta: 0.3, grano: 0.08 },
+  { id: 'dorado', nombre: 'Dorado', filtros: [['sepia', 0.1], ['saturate', 1.14], ['contrast', 1.03], ['brightness', 0.99], ['velo', [255, 176, 84, 0.07]]], vineta: 0.25, grano: 0 },
+  { id: 'film', nombre: 'Film 98', filtros: [['sepia', 0.1], ['saturate', 0.92], ['contrast', 0.95], ['brightness', 1.01], ['velo', [214, 160, 118, 0.08]]], vineta: 0.2, grano: 0.1, fecha: true },
+  { id: 'mar', nombre: 'Mar', filtros: [['saturate', 1.08], ['contrast', 1.04], ['brightness', 0.985], ['velo', [70, 165, 205, 0.07]]], vineta: 0.12, grano: 0 },
+  { id: 'bosque', nombre: 'Bosque', filtros: [['saturate', 0.9], ['contrast', 1.06], ['brightness', 0.96], ['velo', [40, 84, 62, 0.07]]], vineta: 0.22, grano: 0.03 },
+  { id: 'niebla', nombre: 'Niebla', filtros: [['saturate', 0.8], ['contrast', 0.84], ['brightness', 1.08], ['velo', [236, 240, 246, 0.12]]], vineta: 0, grano: 0.05 },
+  { id: 'mate', nombre: 'Mate', filtros: [['saturate', 0.9], ['contrast', 0.92], ['brightness', 1.02], ['velo', [92, 92, 106, 0.09]]], vineta: 0, grano: 0.04 },
+  { id: 'bn', nombre: 'B y N', filtros: [['grayscale', 1], ['contrast', 1.14], ['brightness', 0.96], ['velo', [70, 70, 70, 0.03]]], vineta: 0.3, grano: 0.08 },
 ];
 
 // Elige un preset según los colores de la escena (ver mapaSaliencia.color).
+// `tipo` es el de la escena: con una persona manda la piel, así que solo se
+// proponen los looks que la cuidan (nada de Mar ni Bosque, aunque el fondo sea
+// azul o verde) y la luz cálida tiene que ser clara, porque la piel ya es cálida.
 // Devuelve { id, motivo } o null si no hay nada que destacar.
-export function sugerirPreset(c) {
+export function sugerirPreset(c, tipo = null) {
   if (!c) return null;
   if (c.brillo < 0.18) return { id: 'film', motivo: 'poca luz: el grano disimula el ruido' };
+  if (tipo === 'persona') {
+    if (c.saturacion < 0.16 && c.contraste > 0.2) return { id: 'bn', motivo: 'retrato con poco color' };
+    if (c.calidez > 0.2 && c.saturacion > 0.3) return { id: 'dorado', motivo: 'luz cálida, queda bien en la piel' };
+    if (c.saturacion > 0.3) return { id: 'film', motivo: 'tonos suaves para la piel' };
+    return null;
+  }
+  if (c.verde > 0.045 && c.saturacion > 0.18 && c.calidez < 0.22) return { id: 'bosque', motivo: 'mucho verde' };
   if (c.calidez > 0.1 && c.saturacion > 0.28) return { id: 'dorado', motivo: 'luz cálida, tipo atardecer' };
   if (c.azul > 0.05 && c.saturacion > 0.2) return { id: 'mar', motivo: 'mucho azul: cielo o agua' };
   if (c.verde > 0.03 && c.saturacion > 0.18) return { id: 'bosque', motivo: 'mucho verde' };
+  if (c.saturacion < 0.18 && c.brillo > 0.55) return { id: 'niebla', motivo: 'escena clara y suave' };
   if (c.saturacion < 0.14 && c.contraste < 0.14) return { id: 'niebla', motivo: 'escena suave y apagada' };
   if (c.saturacion < 0.16 && c.contraste > 0.22) return { id: 'bn', motivo: 'mucho contraste y poco color' };
   return null;
@@ -64,8 +80,18 @@ export function componer(preset, ajustes = {}, efectos = null) {
 
 export function cssFiltro(preset) {
   if (!preset.filtros.length) return 'none';
-  return preset.filtros.filter(([f]) => f !== 'calidez').map(([f, v]) => (f === 'hue-rotate' ? `${f}(${v}deg)` : `${f}(${v})`)).join(' ');
+  return preset.filtros.filter(([f]) => f !== 'calidez' && f !== 'velo').map(([f, v]) => (f === 'hue-rotate' ? `${f}(${v}deg)` : `${f}(${v})`)).join(' ');
 }
+
+// Lo que va encima del video en la vista previa: el velo y la viñeta, con la
+// misma cuenta que revelarPixeles (círculo hasta la esquina, sombra al cuadrado).
+export function cssCapa(preset) {
+  const capas = [], v = preset.vineta || 0;
+  if (v) capas.push(`radial-gradient(circle farthest-corner at center, transparent ${VINETA_DESDE * 100}%${[0.25, 0.5, 0.75, 1].map((q) => `, rgba(0,0,0,${(v * q * q).toFixed(4)}) ${((VINETA_DESDE + (1 - VINETA_DESDE) * q) * 100).toFixed(2)}%`).join('')})`);
+  for (const [f, c] of preset.filtros) if (f === 'velo') { const k = `rgba(${c[0]},${c[1]},${c[2]},${c[3]})`; capas.push(`linear-gradient(${k}, ${k})`); }
+  return capas.join(', ') || 'none';
+}
+const VINETA_DESDE = 0.45; // del centro a la esquina, desde dónde oscurece
 
 // Matriz 3x3 + desplazamiento de cada función (spec Filter Effects 1).
 function matriz(f, v) {
@@ -77,6 +103,7 @@ function matriz(f, v) {
     case 'saturate': return { m: saturar(v), o: 0 };
     // Calidez (propia, no es de CSS): más rojo y menos azul, o al revés.
     case 'calidez': return { m: [1 + 0.1 * v, 0, 0, 0, 1 + 0.02 * v, 0, 0, 0, 1 - 0.12 * v], o: 0 };
+    case 'velo': { const [r, g, b, a] = v; return { m: I.map((x) => x * (1 - a)), o: [(r / 255) * a, (g / 255) * a, (b / 255) * a] }; }
     case 'sepia': {
       const a = 1 - Math.min(1, v);
       return { m: [
@@ -108,9 +135,10 @@ const clamp = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
 export function aplicarColor(rgb, pasos) {
   let [r, g, b] = rgb;
   for (const { m, o } of pasos) {
-    const nr = clamp(m[0] * r + m[1] * g + m[2] * b + o);
-    const ng = clamp(m[3] * r + m[4] * g + m[5] * b + o);
-    const nb = clamp(m[6] * r + m[7] * g + m[8] * b + o);
+    const [or, og, ob] = Array.isArray(o) ? o : [o, o, o];
+    const nr = clamp(m[0] * r + m[1] * g + m[2] * b + or);
+    const ng = clamp(m[3] * r + m[4] * g + m[5] * b + og);
+    const nb = clamp(m[6] * r + m[7] * g + m[8] * b + ob);
     r = nr; g = ng; b = nb;
   }
   return [r, g, b];
@@ -133,34 +161,51 @@ export function revelar(ctx, w, h, preset, fecha = new Date()) {
 export function revelarPixeles(d, w, h, preset) {
   const pasos = pasosDe(preset);
   const n = pasos.length;
-  const M = new Float32Array(n * 10);
-  pasos.forEach(({ m, o }, k) => { M.set(m, k * 10); M[k * 10 + 9] = o; });
+  const M = new Float32Array(n * 12);
+  pasos.forEach(({ m, o }, k) => { M.set(m, k * 12); M.set(Array.isArray(o) ? o : [o, o, o], k * 12 + 9); });
   const vineta = preset.vineta || 0, grano = preset.grano || 0;
   const cx = w / 2, cy = h / 2, rMax2 = cx * cx + cy * cy;
-  let semilla = 12345;
+  // El grano mide siempre lo mismo respecto de la foto (como el del rollo): si
+  // fuera de un pixel, en una de 12 MP no se vería. Se nota más en los medios
+  // tonos que en el negro o el blanco puros.
+  const G = grano ? tramaGrano() : null, paso = Math.max(1, Math.max(w, h) / 1600), fuerza = grano * (paso > 1 ? 1.25 : 1);
+  const LG = 256, M1 = LG - 1;
   for (let y = 0, i = 0; y < h; y++) {
     const dy2 = (y - cy) * (y - cy);
+    const gy = y / paso, gy0 = Math.floor(gy), ty = gy - gy0, f0 = (gy0 & M1) * LG, f1 = ((gy0 + 1) & M1) * LG;
     for (let x = 0; x < w; x++, i += 4) {
       let r = d[i] / 255, g = d[i + 1] / 255, b = d[i + 2] / 255;
-      for (let k = 0; k < n * 10; k += 10) {
-        const o = M[k + 9];
-        let nr = M[k] * r + M[k + 1] * g + M[k + 2] * b + o;
-        let ng = M[k + 3] * r + M[k + 4] * g + M[k + 5] * b + o;
-        let nb = M[k + 6] * r + M[k + 7] * g + M[k + 8] * b + o;
+      for (let k = 0; k < n * 12; k += 12) {
+        const nr = M[k] * r + M[k + 1] * g + M[k + 2] * b + M[k + 9];
+        const ng = M[k + 3] * r + M[k + 4] * g + M[k + 5] * b + M[k + 10];
+        const nb = M[k + 6] * r + M[k + 7] * g + M[k + 8] * b + M[k + 11];
         r = nr < 0 ? 0 : nr > 1 ? 1 : nr; g = ng < 0 ? 0 : ng > 1 ? 1 : ng; b = nb < 0 ? 0 : nb > 1 ? 1 : nb;
       }
       if (vineta) {
         const t = Math.sqrt(((x - cx) * (x - cx) + dy2) / rMax2);
-        if (t > 0.45) { const q = (t - 0.45) / 0.55, f = 1 - vineta * q * q; r *= f; g *= f; b *= f; }
+        if (t > VINETA_DESDE) { const q = (t - VINETA_DESDE) / (1 - VINETA_DESDE), f = 1 - vineta * q * q; r *= f; g *= f; b *= f; }
       }
       if (grano) {
-        semilla = (semilla * 1103515245 + 12345) & 0x7fffffff;
-        const z = (semilla / 0x7fffffff - 0.5) * grano;
+        const gx = x / paso, gx0 = Math.floor(gx), tx = gx - gx0, c0 = gx0 & M1, c1 = (gx0 + 1) & M1;
+        const l = 0.3 * r + 0.59 * g + 0.11 * b;
+        const z = ((G[f0 + c0] * (1 - tx) + G[f0 + c1] * tx) * (1 - ty) + (G[f1 + c0] * (1 - tx) + G[f1 + c1] * tx) * ty) * fuerza * (0.4 + 2.4 * l * (1 - l));
         r += z; g += z; b += z;
       }
       d[i] = r * 255; d[i + 1] = g * 255; d[i + 2] = b * 255; // Uint8Clamped recorta solo
     }
   }
+}
+
+// Una baldosa de ruido fija (la misma foto da siempre el mismo grano).
+let trama = null;
+function tramaGrano() {
+  if (trama) return trama;
+  trama = new Float32Array(256 * 256);
+  let semilla = 12345;
+  const azar = () => { semilla = (semilla * 1103515245 + 12345) & 0x7fffffff; return (semilla >> 8) / 0x7fffff; };
+  // Suma de tres: más parejo que el azar puro, sin puntos sueltos muy marcados.
+  for (let i = 0; i < trama.length; i++) trama[i] = (azar() + azar() + azar()) / 1.5 - 1;
+  return trama;
 }
 
 export function textoFecha(f) {

@@ -821,13 +821,13 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
     // Cerrado sobre el sujeto: su lado mayor ocupa una buena parte del cuadro
     // (objeto: 45 a 65 %; persona: 55 a 80 %, con aire sobre la cabeza).
     const lado = Math.max(grupo.caja.w, grupo.caja.h) / c.w;
-    const [l0, l1] = tipo === 'persona' ? [0.55, 0.8] : principal.masa ? [0.65, 0.88] : [0.5, 0.8];
+    const [l0, l1] = tipo === 'persona' ? [0.55, 0.8] : principal.masa ? [0.82, 1.02] : [0.55, 0.8];
     const lMin = Math.min(l0, 0.97 * Math.max(grupo.caja.w, grupo.caja.h) * zm);
     partes.tamano = lado < lMin ? (lado / lMin) ** 1.5 : lado <= l1 ? 1 : Math.max(0, 1 - (lado - l1) / 0.3);
   } else if (estilo === ESTILOS.recomendado && principal && principal.masa) {
     // Paisaje: que lo que importa llene la foto, sin apretarlo.
     const lado = Math.max(grupo.caja.w, grupo.caja.h) / c.w;
-    partes.tamano = lado < 0.8 ? lado / 0.8 : lado <= 1 ? 1 : Math.max(0, 1 - (lado - 1) / 0.3);
+    partes.tamano = lado < 1 ? lado ** 1.5 : lado <= 1.2 ? 1 : Math.max(0, 1 - (lado - 1.2) / 0.3);
   } else {
     const [qMin, qMax] = [Math.min(estilo.q[0], Math.max(1e-4, 0.95 * area(grupo.caja) * zm * zm)), estilo.q[1]];
     partes.tamano = q < qMin ? q / qMin : q <= qMax ? 1 : Math.max(0, 1 - (q - qMax) / 0.45);
@@ -885,7 +885,7 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
   // sale de takePhoto (~12 MP) y un ×2,5 sigue teniendo buena definición.
   const chico = area(grupo.caja) < estilo.q[0] && (datos.interior || !horizonte);
   const firme = datos.tipo !== 'paisaje' && confiable(principal || grupo, datos);
-  partes.zoom = 1 - (firme ? 0.3 : chico ? 0.55 : 1) * (1 - costoZoom(1 / c.w, datos.anchoCampo));
+  partes.zoom = 1 - (firme ? 0.3 : chico || (principal && principal.masa) ? 0.55 : 1) * (1 - costoZoom(1 / c.w, datos.anchoCampo));
 
   // Persona más grande que el cuadro: si se corta, que no sea en el cuello,
   // los codos o las rodillas (proporciones de alguien parado).
@@ -924,7 +924,7 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
     // Paisaje: el cuadro tiene que quedarse con lo que importa de la escena, no
     // con un pedazo (el sol sin el bote, el barrilete sin la playa).
     if (tipo === 'paisaje') {
-      partes.contenido = limitar(contenido / 0.8);
+      partes.contenido = limitar(contenido / 0.72);
       suma += 2.5 * partes.contenido; pesos += 2.5;
       if (!principal || !principal.masa) contexto = 0.4 + 0.6 * limitar(contenido / 0.35);
     }
@@ -1066,6 +1066,7 @@ export function estabilizar(anterior, mejor, rePuntuar) {
 // Con un estilo elegido a mano, se muestra aunque el recomendado ya esté bien.
 export function consejoEscena({ resultado, sugerido, vista, horizonte, nivel = null, brillo = 0.5, estilo = 'recomendado' }) {
   if (!resultado.sujeto || !sugerido) {
+    if (brillo < 0.16) return { texto: 'Hay muy poca luz: buscá más luz o apoyá el celular', listo: false, puntaje: 0, mostrarSugerencia: false, aviso: 'pocaLuz' };
     return { texto: 'No veo un sujeto claro: buscá algo que se destaque', listo: false, puntaje: resultado.actual ? resultado.actual.total : 0, mostrarSugerencia: false, aviso: 'sinSujeto' };
   }
   const e = ESTILOS[estilo] || ESTILOS.recomendado;
@@ -1084,12 +1085,20 @@ export function consejoEscena({ resultado, sugerido, vista, horizonte, nivel = n
   const chico = dd && dd.interior && sj && sj.w * sj.h < 0.03;
   // Con un sujeto confiable (persona u objeto) cerrar sobre él ya es la mejora.
   const firme = dd && dd.tipo && dd.tipo !== 'paisaje' && confiable(dd.objetos[0], dd);
-  const mostrar = parecido < 0.85 && (estilo !== 'recomendado' || sugerido.total - actual.total >= 3 + (firme ? 1.5 : chico ? 3 : 6) * Math.max(0, z - 1));
+  const mostrar = parecido < 0.85 && (estilo !== 'recomendado' || sugerido.total - actual.total >= 3 + (firme ? 1.5 : 3) * Math.max(0, z - 1));
   const nombre = resultado.objetos.length ? NOMBRES[resultado.objetos[0].categoria] || resultado.objetos[0].categoria : null;
 
   let texto, aviso = null;
+  // Sujeto cortado por el borde de lo que ve la cámara: ningún recorte lo
+  // arregla, hay que mover el celular.
+  const s0 = resultado.objetos[0], toca = s0 && !s0.masa && e.extra !== 'textura' ? s0 : null;
+  const izq = toca && toca.x <= 0.004, der = toca && toca.x + toca.w >= 0.996;
+  const cabeza = toca && toca.categoria === 'person' && toca.y <= 0.002 && toca.h > 0.35;
+  const costado = toca && izq !== der && toca.w < 0.5;
   const noEntra = resultado.objetos.length && !resultado.objetos[0].masa && e.extra !== 'textura' && sugerido.partes.sujeto < 0.95;
   if (torcido) { texto = 'Enderezá el celular'; aviso = 'torcido'; }
+  else if (cabeza) { texto = 'Apuntá un poco más arriba: la cabeza queda cortada'; aviso = 'cortado'; }
+  else if (costado) { texto = `Mové el celular a la ${der ? 'derecha' : 'izquierda'}: el sujeto queda cortado`; aviso = 'cortado'; }
   else if (noEntra) { texto = 'Alejate un poco: el sujeto no entra entero'; aviso = 'noEntra'; }
   else if (brillo < 0.16) { texto = 'Hay muy poca luz: buscá más luz o apoyá el celular'; aviso = 'pocaLuz'; }
   else if (mostrar) {
@@ -1107,7 +1116,7 @@ export function consejoEscena({ resultado, sugerido, vista, horizonte, nivel = n
   } else texto = '¡Buen encuadre! Sacá la foto';
 
   return {
-    texto, aviso, listo: !mostrar && !torcido && !noEntra, puntaje: actual.total, mostrarSugerencia: mostrar && !noEntra,
+    texto, aviso, listo: !mostrar && !torcido && !noEntra && aviso !== 'cortado', puntaje: actual.total, mostrarSugerencia: mostrar && !noEntra,
     zoomSugerido: 1 / sugerido.caja.w, nombre, moverCamara: (sugerido.fuera || 0) > 0.01,
   };
 }

@@ -12,7 +12,7 @@
 // Al cambiar algo de este archivo, subí VERSION: el navegador instala el nuevo
 // y borra los cachés viejos.
 
-const VERSION = 'v6';
+const VERSION = 'v7';
 const APP = `encuadre-app-${VERSION}`;
 const MODELOS = 'encuadre-modelos-v1'; // no depende de VERSION: no se vuelven a bajar
 
@@ -28,6 +28,7 @@ const ARCHIVOS_APP = [
   'iconos/favicon-32.png',
   'js/app.js',
   'js/camara.js',
+  'js/captura.js',
   'js/analisis.js',
   'js/describir.js',
   'js/detector.js',
@@ -41,6 +42,7 @@ const ARCHIVOS_APP = [
   'js/poses.js',
   'js/presets.js',
   'js/rastreo.js',
+  'js/revelado.js',
   'js/revelador.js',
   'js/trabajador.js',
 ];
