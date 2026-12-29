@@ -17,6 +17,11 @@ disparador al alcance del pulgar.
 }
 * { box-sizing: border-box; min-width: 0; -webkit-tap-highlight-color: transparent; }
 [hidden] { display: none !important; }
+.solo-lector { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* Los botones se ven del tamaño de iOS pero se tocan en 44 px: `--mas` es
+   cuánto le falta a cada lado (vertical, horizontal). */
+.icono, .chevron, .capsula, .zooms button, .escanear, .otra, .chip-filtro, .chip, .modos button, .visor-pestanas button, .texto, .boton-terciario, .visor-tira button { position: relative; }
+.icono::before, .chevron::before, .capsula::before, .zooms button::before, .escanear::before, .otra::before, .chip-filtro::before, .chip::before, .modos button::before, .visor-pestanas button::before, .texto::before, .boton-terciario::before, .visor-tira button::before { content: ""; position: absolute; inset: var(--mas, 0px); }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); }
 body { font: 15px/1.35 var(--fuente); overflow: hidden; overscroll-behavior: none; -webkit-font-smoothing: antialiased; -webkit-user-select: none; user-select: none; }
 button, label.boton-secundario { font: inherit; color: inherit; cursor: pointer; }
@@ -32,20 +37,20 @@ button:focus-visible, label:focus-within { outline: 2px solid var(--guia); outli
 .bajada b { color: var(--guia); font-weight: 600; white-space: nowrap; }
 .boton-principal { min-height: 50px; border: 0; border-radius: 14px; background: var(--ink); color: #000; font-weight: 600; font-size: 17px; }
 .boton-secundario { display: grid; place-items: center; min-height: 50px; border-radius: 14px; background: var(--gris1); color: var(--ink); font-weight: 600; font-size: 17px; }
-.boton-terciario { border: 0; background: none; color: var(--guia); font-size: 15px; font-weight: 600; padding: 6px 12px; }
+.boton-terciario { border: 0; background: none; color: var(--guia); font-size: 15px; font-weight: 600; min-height: 44px; padding: 6px 12px; }
 .estado-carga { margin: 4px 0 0; font-size: 13px; color: var(--ink2); min-height: 1.4em; }
-.estado-carga.error { color: var(--rojo); }
+.estado-carga.error { padding: 10px 14px; border-radius: 12px; background: var(--gris1); color: var(--ink); font-size: 14px; line-height: 1.4; text-wrap: pretty; }
 
 /* ---------- Cámara ---------- */
-.camara { position: fixed; inset: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto; padding-top: var(--sa-t); }
+.camara { position: fixed; inset: 0; touch-action: pan-x pan-y; display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto; padding-top: var(--sa-t); }
 .barra { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; height: 48px; padding: 0 14px; }
-.icono { justify-self: start; width: 36px; height: 36px; border: 0; border-radius: 50%; background: none; display: grid; place-items: center; color: var(--ink); }
+.icono { justify-self: start; margin-left: -4px; width: 44px; height: 44px; border: 0; border-radius: 50%; background: none; display: grid; place-items: center; color: var(--ink); }
 .icono[aria-pressed="true"] { color: var(--guia); }
-.chevron { width: 44px; height: 32px; border: 0; border-radius: 16px; background: none; display: grid; place-items: center; color: var(--ink); position: relative; transition: transform .2s; }
+.chevron { --mas: -7px; width: 44px; height: 32px; border: 0; border-radius: 16px; background: none; display: grid; place-items: center; color: var(--ink); transition: transform .2s; }
 .chevron[aria-expanded="true"] { transform: rotate(180deg); color: var(--guia); }
 .chevron.aviso::after { content: ""; position: absolute; top: 4px; right: 8px; width: 6px; height: 6px; border-radius: 50%; background: var(--guia); }
 .barra-der { justify-self: end; display: flex; gap: 6px; }
-.capsula { border: 0; background: rgba(255,255,255,.14); border-radius: 999px; min-height: 28px; padding: 0 10px; font-size: 12px; font-weight: 600; letter-spacing: .02em; white-space: nowrap; color: var(--ink); }
+.capsula { --mas: -9px -5px; border: 0; background: rgba(255,255,255,.14); border-radius: 999px; min-height: 28px; min-width: 40px; padding: 0 10px; font-size: 12px; font-weight: 600; letter-spacing: .02em; white-space: nowrap; color: var(--ink); }
 .capsula[aria-pressed="true"] { background: var(--guia); color: #000; }
 
 .escenario { position: relative; display: grid; place-items: center; overflow: hidden; }
@@ -61,7 +66,8 @@ button:focus-visible, label:focus-within { outline: 2px solid var(--guia); outli
 .vivo > .congelado { z-index: 1; pointer-events: none; }
 .reactivar { position: absolute; inset: 0; z-index: 3; border: 0; background: rgba(0,0,0,.72); color: var(--ink); font-size: 17px; font-weight: 600; padding: 24px; }
 .medidor { position: absolute; left: 8px; top: 44px; z-index: 2; margin: 0; padding: 8px 10px; border-radius: 10px; background: rgba(0,0,0,.72); color: #fff; font: 500 11px/1.5 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre-wrap; }
-.linterna { width: 28px; padding: 0; display: grid; place-items: center; }
+.barra-der { gap: 10px; }
+.linterna { width: 40px; padding: 0; display: grid; place-items: center; }
 .vineta { position: absolute; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(ellipse at center, transparent 45%, #000 100%); }
 .fecha-previa { position: absolute; right: 5.6%; bottom: 4.4%; font: 600 clamp(11px, 3.4vw, 18px) "Courier New", ui-monospace, monospace; color: #ffb35c; text-shadow: 0 0 6px rgba(255,120,30,.9); pointer-events: none; }
 .flash { position: absolute; inset: 0; background: #000; opacity: 0; pointer-events: none; }
@@ -72,26 +78,45 @@ button:focus-visible, label:focus-within { outline: 2px solid var(--guia); outli
 .insignias { position: absolute; top: 10px; left: 0; right: 0; display: flex; justify-content: center; gap: 6px; pointer-events: none; }
 .insignia { background: var(--guia); color: #000; border-radius: 6px; padding: 2px 7px; font-size: 12px; font-weight: 600; }
 .pildora { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 24px); display: flex; align-items: center; gap: 8px;
-  padding: 5px 6px 5px 12px; border-radius: 999px; background: rgba(28,28,30,.9);
-  font-size: 13px; font-weight: 500; color: var(--ink); white-space: nowrap; pointer-events: none; }
+  padding: 5px 6px 5px 11px; border-radius: 999px; background: rgba(28,28,30,.9);
+  font-size: 13px; font-weight: 600; color: var(--ink); white-space: nowrap; pointer-events: none; }
+.pildora svg { flex: none; margin-right: -2px; }
+.pildora em { font-style: normal; font-weight: 500; color: rgba(235,235,245,.72); }
 .pildora span { overflow: hidden; text-overflow: ellipsis; }
-.pildora b { flex: none; padding: 2px 9px; border-radius: 999px; background: var(--guia); color: #000; font-size: 12px; font-weight: 600; transition: background .2s; }
+.pildora b:first-child { margin-left: -5px; }
+.pildora b { flex: none; padding: 2px 9px; border-radius: 999px; background: var(--guia); color: #000; font-size: 12px; font-weight: 600; }
 .pildora.listo b { background: var(--listo); }
 .tip-pose { pointer-events: none; position: absolute; left: 12px; right: 12px; bottom: 62px; margin: 0; text-align: center; font-size: 13px; font-weight: 500; color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,.8); }
 
 /* Zoom como en iOS: círculos chicos; el activo dice "1×" en amarillo. */
-.zooms { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); display: flex; gap: 6px; padding: 4px; border-radius: 999px; background: rgba(0,0,0,.28); }
-.zooms button { width: 32px; height: 32px; border: 0; border-radius: 50%; background: rgba(0,0,0,.45); font-size: 11px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; padding: 0; transition: transform .15s; }
+.zooms { touch-action: none; position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); display: flex; gap: 6px; padding: 4px; border-radius: 999px; background: rgba(0,0,0,.28); }
+.zooms button { --mas: -7px -3px; width: 32px; height: 32px; border: 0; border-radius: 50%; background: rgba(0,0,0,.5); font-size: 11px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; padding: 0; transition: transform .15s; }
 .zooms button[aria-pressed="true"] { color: var(--guia); transform: scale(1.18); }
-.escanear { position: absolute; left: 50%; bottom: 58px; transform: translateX(-50%); height: 40px; padding: 0 18px; border-radius: 999px; border: 0;
+.escanear { --mas: -3px 0px; position: absolute; left: 50%; bottom: 58px; transform: translateX(-50%); height: 40px; padding: 0 18px; border-radius: 999px; border: 0;
   display: grid; place-items: center; background: var(--guia); color: #000; font-size: 15px; font-weight: 600; line-height: 1; white-space: nowrap;
   box-shadow: 0 2px 10px rgba(0,0,0,.35); transition: transform .12s; }
 .escanear:active { transform: translateX(-50%) scale(.96); }
 /* Con el cuadro fijado se achica a un ✕ en la esquina para soltarlo. */
-.escanear.activo { left: auto; right: 12px; bottom: 12px; transform: none; width: 40px; padding: 0; border-radius: 50%; background: rgba(0,0,0,.45); color: var(--ink); font-size: 16px; box-shadow: none; }
+.escanear.activo { --mas: -3px; left: auto; right: 12px; bottom: 12px; transform: none; width: 40px; padding: 0; border-radius: 50%; background: rgba(0,0,0,.6); color: var(--ink); font-size: 16px; box-shadow: none; }
+/* Hay otro cuadro bueno: los puntitos dicen cuántos y por cuál va. */
+.otra { --mas: -3px; position: absolute; left: 12px; bottom: 12px; height: 40px; min-width: 66px; padding: 0 11px; border: 0; border-radius: 20px;
+  display: grid; place-content: center; justify-items: center; gap: 4px; background: rgba(0,0,0,.6); color: var(--guia); font-size: 13px; font-weight: 600; line-height: 1; white-space: nowrap; }
+.otra i { display: flex; gap: 4px; }
+.otra u { width: 4px; height: 4px; border-radius: 50%; background: rgba(255,255,255,.4); }
+.otra u.actual { background: #fff; }
+.otra.de-nuevo { left: 50%; bottom: 58px; transform: translateX(-50%); padding: 0 18px; background: var(--guia); color: #000; font-size: 15px; }
+.chip-filtro { --mas: -6px 0px; position: absolute; left: 50%; bottom: 64px; transform: translateX(-50%); height: 34px; padding: 0 13px; border: 0; border-radius: 17px;
+  background: rgba(28,28,30,.9); color: var(--ink); font-size: 13px; font-weight: 500; white-space: nowrap; animation: aparecer .25s ease-out; }
+.chip-filtro b { margin-left: 5px; color: var(--guia); font-weight: 600; }
+@keyframes aparecer { from { opacity: 0; } }
+/* Donde se tocó para enfocar (solo si el navegador deja manejar el foco). */
+.enfoque { position: absolute; width: 74px; height: 74px; margin: -37px 0 0 -37px; border: 1.5px solid var(--guia); border-radius: 3px; pointer-events: none; opacity: 0; }
+.enfoque.on { animation: enfoque 1.3s ease-out; }
+@keyframes enfoque { 0% { transform: scale(1.5); opacity: 0; } 18% { transform: scale(1); opacity: 1; } 75% { opacity: 1; } 100% { opacity: 0; } }
 
 /* Línea de estado debajo del visor. */
-.estado { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 34px; padding: 6px 16px 0; font-size: 13px; font-weight: 500; color: var(--guia); text-align: center; }
+/* Alto fijo: si un consejo de dos renglones lo agrandara, el visor se correría en pleno zoom. */
+.estado { display: flex; align-items: center; justify-content: center; gap: 8px; height: 42px; padding: 6px 16px 0; font-size: 13px; font-weight: 500; color: var(--guia); text-align: center; }
 .estado #textoConsejo { line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .puntaje { flex: none; min-width: 26px; height: 18px; padding: 0 5px; border-radius: 5px; display: grid; place-items: center; font-size: 11px; font-weight: 700; background: rgba(255,214,10,.16); color: var(--guia); font-variant-numeric: tabular-nums; }
 .estado.listo { color: var(--listo); }
@@ -99,12 +124,12 @@ button:focus-visible, label:focus-within { outline: 2px solid var(--guia); outli
 
 .controles { padding: 4px 0 calc(8px + var(--sa-b)); display: grid; gap: 6px; }
 .panel { display: grid; gap: 8px; padding: 4px 0 6px; }
-.fila-scroll { display: flex; gap: 8px; overflow-x: auto; padding: 0 14px; scroll-snap-type: x proximity; scrollbar-width: none; }
+.fila-scroll { display: flex; gap: 8px; overflow-x: auto; padding: 6px 14px; margin: -6px 0; scroll-padding: 0 14px; scroll-snap-type: x proximity; scrollbar-width: none; }
 .fila-scroll::-webkit-scrollbar { display: none; }
 .fila-scroll > * { flex: none; scroll-snap-align: start; }
-.chip { border: 0; background: var(--gris1); border-radius: 999px; min-height: 30px; padding: 0 12px; font-size: 13px; font-weight: 500; white-space: nowrap; color: var(--ink); }
+.chip { --mas: -6px -4px; border: 0; background: var(--gris1); border-radius: 999px; min-height: 34px; padding: 0 12px; font-size: 13px; font-weight: 500; white-space: nowrap; color: var(--ink); }
 .chip[aria-pressed="true"] { background: var(--guia); color: #000; font-weight: 600; }
-#estilos .chip.apagado { color: var(--ink3); }
+#estilos .chip.apagado { color: rgba(235,235,245,.5); }
 .presets .chip.sugerido::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: var(--guia); vertical-align: middle; }
 .presets .chip.sugerido[aria-pressed="true"]::after { background: #000; }
 .pose { width: 60px; display: grid; justify-items: center; gap: 2px; border: 0; background: var(--gris1); border-radius: 10px; padding: 6px 4px 4px; color: var(--ink2); font-size: 10.5px; line-height: 1.15; }
@@ -115,7 +140,7 @@ button:focus-visible, label:focus-within { outline: 2px solid var(--guia); outli
 
 /* Modos como en iOS: texto en mayúsculas, el activo en amarillo. */
 .modos { display: flex; justify-content: center; gap: 22px; padding: 4px 0 2px; }
-.modos button { border: 0; background: none; padding: 4px 2px; font-size: 13px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ink); }
+.modos button { --mas: -10px -10px; border: 0; background: none; padding: 4px 2px; font-size: 13px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ink); }
 .modos button[aria-checked="true"] { color: var(--guia); }
 
 .fila-disparo { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; padding: 6px 30px 0; }
@@ -142,7 +167,7 @@ button:focus-visible, label:focus-within { outline: 2px solid var(--guia); outli
 .visor::backdrop { background: #000; }
 .visor-barra { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; height: 44px; padding: 0 16px; }
 .visor-titulo { font-size: 15px; font-weight: 600; }
-.texto { border: 0; background: none; padding: 6px 0; font-size: 17px; color: var(--ink); justify-self: start; }
+.texto { --mas: -5px -8px; border: 0; background: none; padding: 6px 0; font-size: 17px; color: var(--ink); justify-self: start; }
 .texto.fuerte { justify-self: end; color: var(--guia); font-weight: 600; }
 .texto.peligro { color: var(--rojo); }
 .visor-foto { position: relative; min-height: 0; padding: 0 12px; touch-action: pan-y; }
@@ -172,7 +197,7 @@ button:focus-visible, label:focus-within { outline: 2px solid var(--guia); outli
 .marco[aria-pressed="true"] { color: var(--guia); }
 .marco[aria-pressed="true"] i { box-shadow: 0 0 0 2px var(--guia); }
 .visor-pestanas { display: flex; justify-content: center; gap: 22px; }
-.visor-pestanas button { border: 0; background: none; padding: 4px 0; font-size: 13px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ink); }
+.visor-pestanas button { --mas: -10px -10px; border: 0; background: none; padding: 4px 0; font-size: 13px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ink); }
 .visor-pestanas button[aria-selected="true"] { color: var(--guia); }
 .visor-look { margin: 0; text-align: center; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--guia); min-height: 1.2em; }
 .visor-looks { justify-content: safe center; gap: 6px; }
@@ -192,7 +217,7 @@ button:focus-visible, label:focus-within { outline: 2px solid var(--guia); outli
 .visor-pendientes .texto { font-size: 13px; padding: 2px 0; }
 .visor-nota { margin: 0; text-align: center; font-size: 13px; color: var(--ink2); min-height: 1.2em; }
 
-@media (prefers-reduced-motion: reduce) { .flash.on, .galeria.salto, .visor-foto img, .disparador.esperando span { animation: none !important; } .escanear { transition: none; } .chevron { transition: none; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; } }
 @media (min-width: 700px) { .barra, .controles, .estado { max-width: 560px; width: 100%; margin: 0 auto; } }
 /* Teléfono en horizontal: el visor a la izquierda con toda la altura y los
    controles en una columna a la derecha (si no, el visor quedaba de 132×176). */
@@ -206,7 +231,7 @@ button:focus-visible, label:focus-within { outline: 2px solid var(--guia); outli
 }
 
 /* Instalar como app (PWA). */
-.instalar { margin-top: 14px; border: 0; background: none; color: var(--guia); font-size: 15px; font-weight: 600; padding: 8px 12px; }
+.instalar { margin-top: 14px; border: 0; background: none; color: var(--guia); font-size: 15px; font-weight: 600; min-height: 44px; padding: 8px 12px; }
 .ayuda-instalar { margin: 14px auto 0; max-width: 300px; font-size: 13px; line-height: 1.4; color: var(--ink2); text-align: center; }
 .ayuda-instalar svg { vertical-align: -3px; color: var(--ink); }
 .ayuda-instalar b { color: var(--ink); font-weight: 600; }

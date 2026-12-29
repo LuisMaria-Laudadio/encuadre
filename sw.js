@@ -36,6 +36,8 @@ const ARCHIVOS_APP = [
   'js/encuadre.js',
   'js/galeria.js',
   'js/escena.js',
+  'js/gestos.js',
+  'js/opciones.js',
   'js/poses.js',
   'js/presets.js',
   'js/rastreo.js',

@@ -56,31 +56,34 @@
       <div class="vivo" id="vivo"><canvas id="congelado" class="congelado" hidden></canvas></div>
       <div class="vineta" id="vineta"></div>
       <div class="fecha-previa" id="fechaPrevia" hidden></div>
-      <canvas id="lienzoCapa"></canvas>
+      <canvas id="lienzoCapa" aria-hidden="true"></canvas>
+      <div id="enfoque" class="enfoque" hidden aria-hidden="true"></div>
       <div class="flash" id="flash"></div>
       <div class="insignias" id="insignias"></div>
-        <div id="pildora" class="pildora" hidden aria-live="polite"></div>
+      <div id="pildora" class="pildora" hidden></div>
       <pre class="medidor" id="medidor" hidden></pre>
       <p class="tip-pose" id="tipPose" hidden></p>
-      <div class="zooms" id="zooms" aria-label="Zoom"></div>
+      <button id="chipFiltro" class="chip-filtro" type="button" hidden></button>
+      <div class="zooms" id="zooms" role="group" aria-label="Zoom"></div>
+      <button id="botonOtra" class="otra" type="button" hidden></button>
       <button id="reactivar" class="reactivar" type="button" hidden>Tocá para reactivar la cámara</button>
       <button id="botonEscanear" class="escanear" type="button" aria-label="Buscar la mejor foto">✦ Mejor foto</button>
     </div>
   </section>
 
   <div class="estado" id="consejo" role="status" aria-live="polite">
-    <span class="puntaje" id="puntaje">–</span><span id="textoConsejo">Buscando…</span>
+    <span class="puntaje" id="puntaje" aria-hidden="true">–</span><span id="lectorToma" class="solo-lector"></span><span id="textoConsejo">Buscando…</span>
   </div>
 
   <footer class="controles">
     <div class="panel" id="panel" hidden>
-      <div class="fila-scroll" id="estilos" aria-label="Estilos de encuadre"></div>
+      <div class="fila-scroll" id="estilos" role="group" aria-label="Estilos de encuadre"></div>
       <div class="fila-scroll" id="opcionesPersonas">
-        <button id="botonPlano" class="chip" type="button" aria-label="Plano">Plano: cuerpo</button>
+        <button id="botonPlano" class="chip" type="button">Plano: cuerpo</button>
         <button id="botonComposicion" class="chip" type="button" aria-pressed="false">Centro</button>
       </div>
-      <div class="fila-scroll" id="poses" aria-label="Poses"></div>
-      <div class="fila-scroll presets" id="presets" aria-label="Filtros"></div>
+      <div class="fila-scroll" id="poses" role="group" aria-label="Poses"></div>
+      <div class="fila-scroll presets" id="presets" role="group" aria-label="Filtros"></div>
       <div class="fila-scroll"><button id="botonMedidor" class="chip" type="button" aria-pressed="false">Medir velocidad</button></div>
     </div>
     <div class="modos" role="radiogroup" aria-label="Modo" id="modos"></div>
@@ -94,7 +97,7 @@
   </footer>
 </main>
 
-<dialog id="visor" class="visor">
+<dialog id="visor" class="visor" aria-labelledby="visorTitulo">
   <div class="visor-barra">
     <button id="visorCerrar" class="texto" type="button">Volver</button>
     <span class="visor-titulo" id="visorTitulo">Foto</span>
@@ -106,7 +109,7 @@
   </div>
   <p class="visor-look" id="visorLookNombre"></p>
   <div class="visor-panel">
-    <div class="fila-scroll visor-looks" id="visorLooks" aria-label="Looks"></div>
+    <div class="fila-scroll visor-looks" id="visorLooks" role="group" aria-label="Looks"></div>
     <div class="visor-ajuste" id="visorAjuste" hidden>
       <input type="range" id="visorDeslizador" min="-100" max="100" step="1" value="0" aria-label="Valor">
       <div class="visor-opciones" id="visorOpciones"></div>
@@ -127,7 +130,7 @@
   <div class="visor-acciones">
     <button id="visorBorrar" class="texto peligro" type="button">Borrar</button>
     <button id="visorDeshacer" class="texto deshacer" type="button" aria-label="Deshacer el último cambio" disabled>
-      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M9 7 4.5 11.5 9 16M5 11.5h9.5a5 5 0 0 1 0 10H12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <svg viewBox="0 2.2 24 24" width="20" height="20" aria-hidden="true"><path d="M9 7 4.5 11.5 9 16M5 11.5h9.5a5 5 0 0 1 0 10H12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
       Deshacer
     </button>
     <button id="visorRestablecer" class="texto" type="button">Restablecer</button>
