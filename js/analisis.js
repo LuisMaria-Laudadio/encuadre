@@ -21,6 +21,17 @@ function apoyo(caja, objetos) {
   return mesa ? 'la mesa' : null;
 }
 
+// Cómo llamar a lo que vio el detector, o null si no está claro. Entre 0,6 y 0,72 se
+// equivoca seguido (una abeja "pájaro", llaves "tijeras"): un nombre equivocado es peor
+// que ninguno. Un animal dudoso es "animal"; lo que casi nunca confunde pide menos.
+const FACILES = new Set(['person', 'boat', 'cup', 'chair', 'couch', 'potted plant', 'cat', 'elephant']);
+function nombreSeguro(o, interior = false) {
+  if (!o || o.mancha || !o.categoria) return null;
+  const nombre = o.nombre || NOMBRES[o.categoria] || null;
+  if (o.score >= (FACILES.has(o.categoria) ? 0.6 : 0.72) || (interior && !o.vivo && o.score >= 0.4)) return nombre;
+  return o.vivo && o.categoria !== 'person' && o.score >= 0.5 ? 'animal' : null;
+}
+
 // Sujeto de un recorte en forma simple, con nombre solo si el detector está seguro.
 // crudos: los objetos tal como vinieron del detector (para saber si hay una mesa).
 function sujetoDe(m, crudos = [], interior = false) {
@@ -29,8 +40,7 @@ function sujetoDe(m, crudos = [], interior = false) {
   const p = m.principal;
   // Adentro, una cosa chica se nombra aunque el detector dude un poco (taza,
   // botella): lo peor que pasa es llamar "taza" a un mate.
-  const umbral = interior && p && !p.vivo ? 0.4 : 0.6;
-  const nombre = p && !p.mancha && p.score >= umbral && s.miembros && s.miembros.includes(p) ? p.nombre || NOMBRES[p.categoria] || null : null;
+  const nombre = p && s.miembros && s.miembros.includes(p) ? nombreSeguro(p, interior) : null;
   // Una cosa concreta: un objeto detectado (no una persona) o una mancha compacta.
   const objeto = !!p && interior && (p.mancha || !p.vivo) && s.caja.w * s.caja.h < 0.15;
   return { caja: s.caja, nombre, objeto, sobre: p && p.categoria !== 'dining table' ? apoyo(s.caja, crudos) : null };
@@ -93,13 +103,13 @@ export function crearAnalizador() {
 
     const estilos = {};
     for (const [k, m] of Object.entries(sugeridos)) estilos[k] = simple(m);
-    if (consejo.nombre && res.objetos[0] && !(res.objetos[0].score >= 0.6)) consejo.nombre = null;
+    if (consejo.nombre && res.objetos[0]) consejo.nombre = nombreSeguro(res.objetos[0]);
     // La descripción habla de lo que queda en el cuadro que se va a mostrar.
     const conCuadro = sugerido && consejo.mostrarSugerencia;
     const sujeto = (conCuadro && sujetoDe(sugerido, ultimo.objetos, res.datos.interior)) || sujetoDe(res.actual, ultimo.objetos, res.datos.interior);
     return {
       // Solo lo que reconoció el detector (las manchas son internas del motor).
-      objetos: res.objetos.filter((o) => !o.mancha).map(({ x, y, w: ow, h: oh, nombre, categoria, vivo, score }) => ({ x, y, w: ow, h: oh, nombre: score >= 0.6 ? nombre : null, categoria, vivo, score })),
+      objetos: res.objetos.filter((o) => !o.mancha).map((o) => ({ x: o.x, y: o.y, w: o.w, h: o.h, nombre: nombreSeguro(o), categoria: o.categoria, vivo: o.vivo, score: o.score })),
       // El sujeto elegido (objeto o mancha) y su nombre, para marcarlo en la vista.
       sujeto: sujeto ? { caja: sujeto.caja, nombre: sujeto.nombre } : null,
       descripcion: describir(ultimo.rgba, ultimo.w, ultimo.h, { sujeto, horizonte, estilo: id, cuadro: conCuadro ? sugerido.caja : vista }),

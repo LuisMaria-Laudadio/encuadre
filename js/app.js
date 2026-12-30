@@ -6,7 +6,7 @@
 // solo quedan el detector de objetos (cada tanto, sobre una imagen chica) y,
 // en el modo Personas, el de pose.
 
-import { cargarDetectorObjetos, cargarDetectorPose } from './detector.js';
+import { aFracciones, cargarDetectorObjetos, cargarDetectorPose } from './detector.js';
 import { analizar } from './encuadre.js';
 import { POSES, construirPose, compararPose } from './poses.js';
 import {
@@ -673,7 +673,7 @@ function detectarObjetos(ahora) {
   detectandoObjetos = true; escena.ultimoObjetos = ahora;
   return detObjetos.detectar(imagen).then((lista) => {
     if (fuente !== fuenteAntes) return;
-    escena.objetos = lista.map((o) => ({ x: o.x / OW, y: o.y / OH, w: o.w / OW, h: o.h / OH, score: o.score, categoria: o.categoria, nombre: NOMBRES[o.categoria] || o.categoria }))
+    escena.objetos = lista.map((o) => ({ ...aFracciones(o, OW, OH), nombre: NOMBRES[o.categoria] || o.categoria }))
       .filter((o) => o.x < 1 && o.y < 1 && o.x + o.w > 0 && o.y + o.h > 0);
     // Cada cuánto: según lo que tarde en este equipo (entre 0,3 y 1,5 s).
     const dt = performance.now() - t0;
@@ -1230,7 +1230,7 @@ function consejoFijado() {
   if (a && !(a.tipo === 'torcido' && estado.nivel !== null && Math.abs(estado.nivel) <= 3)) return { texto: a.texto, listo: false, apuntando: false, aviso: true };
   const d = fijar.descripcion;
   // Retrato en que la descripción se quedó con los colores: consejo de retrato.
-  if (fijar.tipo === 'persona' && !(d && /persona/.test(d.consejo || ''))) return { texto: 'Dejá los ojos cerca de la línea de arriba', listo: true, apuntando: false };
+  if (fijar.tipo === 'persona' && !(d && /persona/.test(d.texto || ''))) return { texto: 'Dejá los ojos cerca de la línea de arriba', listo: true, apuntando: false };
   // "los detalles" es no saber qué hay: mejor decir solo que está bien.
   if (d && /^detalles /.test(d.texto || '')) return { texto: '¡Buen encuadre! Sacá la foto', listo: true, apuntando: false };
   return { texto: d && d.consejo ? d.consejo : '¡Listo! Sacá la foto', listo: true, apuntando: false };

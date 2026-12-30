@@ -130,7 +130,10 @@ export function describir(rgba, w, h, { sujeto, horizonte = null, estilo = 'reco
   let texto;
   // En algo chico el color se mezcla con la mesa: mejor solo el nombre.
   const conColor = caja.w * caja.h >= 0.02;
-  if (sujeto.nombre) texto = silueta ? `${sujeto.nombre} a contraluz` : sobre || !conColor ? `${sujeto.nombre}${sobre}` : `${sujeto.nombre} ${genero(sujeto.nombre)}`;
+  // A una persona no se le pone color: sería el de la ropa (o el de la piel).
+  const persona = sujeto.nombre === 'persona';
+  if (persona) texto = silueta ? 'persona a contraluz' : 'persona';
+  else if (sujeto.nombre) texto = silueta ? `${sujeto.nombre} a contraluz` : sobre || !conColor ? `${sujeto.nombre}${sobre}` : `${sujeto.nombre} ${genero(sujeto.nombre)}`;
   else if (objeto) texto = `objeto ${col.masc}${sobre}`;
   else if (silueta) texto = 'silueta a contraluz';
   else if (brilla) texto = `luz ${col.fem}`;
@@ -151,6 +154,7 @@ export function describir(rgba, w, h, { sujeto, horizonte = null, estilo = 'reco
   else if (estilo === 'minimalista') consejo = 'Dejá aire alrededor: el espacio vacío también cuenta';
   else if (estilo === 'simetrico') consejo = 'Alineá el eje al centro y mantené el celular derecho';
   else if (estilo === 'detalle') consejo = 'Acercate a la textura y dejá afuera lo que distraiga';
+  else if (persona && !silueta && parte >= 0.2) consejo = 'Esperá el gesto justo y sacá la foto';
   else if (cerrado && (sujeto.nombre || objeto)) consejo = `Cerrá sobre ${corto} y dejá afuera lo que sobra`;
   else if (adentro) consejo = `Poné ${corto} en un tercio y dejá que respire`;
   else if (silueta && cielo) consejo = `Medí la luz en el cielo ${cielo.masc}: la silueta queda negra y limpia`;

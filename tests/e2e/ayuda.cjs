@@ -94,6 +94,8 @@ function vigilar(page) {
   page.on('pageerror', (e) => errores.push('pageerror: ' + e.message));
   page.on('console', (m) => {
     if (m.type() !== 'error') return;
+    // MediaPipe avisa por console.error que creó el modelo de caras en CPU: es información.
+    if (m.text() === 'INFO: Created TensorFlow Lite XNNPACK delegate for CPU.') return;
     const donde = m.location() && m.location().url;
     errores.push('console.error: ' + m.text() + (donde ? ` (${donde})` : ''));
   });

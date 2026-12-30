@@ -7,6 +7,7 @@ const CDN = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VERSION}/`;
 const MODELOS = {
   pose: ['pose_landmarker_lite.task', 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task'],
   objetos: ['efficientdet_lite0.tflite', 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite'],
+  caras: ['blaze_face_short_range.tflite', 'https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite'],
 };
 
 const MODELO_OBJETOS = 'fp16'; // el nombre corto, para el medidor
@@ -63,9 +64,9 @@ export function yaEstaClaro(detecciones, ancho, alto) {
 }
 
 // Recorte (en fracciones fx, fy, lado fs) de una imagen { data, width, height }.
-export function recortarImagen(img, fx, fy, fs) {
+export function recortarImagen(img, fx, fy, fs, ancho = Math.round(fs * img.width), alto = Math.round(fs * img.height)) {
   const x0 = Math.round(fx * img.width), y0 = Math.round(fy * img.height);
-  const w = Math.min(img.width - x0, Math.round(fs * img.width)), h = Math.min(img.height - y0, Math.round(fs * img.height));
+  const w = Math.min(img.width - x0, Math.round(ancho)), h = Math.min(img.height - y0, Math.round(alto));
   const data = new Uint8ClampedArray(w * h * 4);
   for (let y = 0; y < h; y++) data.set(img.data.subarray(((y0 + y) * img.width + x0) * 4, ((y0 + y) * img.width + x0 + w) * 4), y * w * 4);
   return { data, width: w, height: h, x0, y0 };
@@ -128,6 +129,54 @@ async function enMosaico(imagen, detectarUno) {
 //   delegado, modelo y pasadas (de la última detección): para el medidor
 // Primero intenta en un Worker (no traba la vista previa); si no se puede,
 // corre en el hilo principal.
+// ---------- Caras ----------
+// Dentro de cada persona detectada (nunca en la foto entera: ahí ve "caras" en
+// gatos y mochilas) se busca la cara, para encuadrar con los ojos de verdad.
+// Primero en un cuadrado arriba del cuerpo; si no aparece, en la caja entera.
+const MAXIMO_CARAS = 4;
+const RECORTE_CARA = 32; // px: más chico que esto no se distingue nada
+export async function buscarCaras(imagen, detecciones, detectarCaras) {
+  const { width: W, height: H } = imagen;
+  const gente = detecciones.filter((o) => o.categoria === 'person').sort((a, b) => areaCaja(b) - areaCaja(a)).slice(0, MAXIMO_CARAS);
+  for (const o of gente) {
+    const lado = 1.15 * Math.max(o.w, 0.45 * o.h), cx = o.x + o.w / 2;
+    const zonas = [
+      [cx - lado / 2, o.y - 0.12 * lado, cx + lado / 2, o.y + 0.88 * lado],
+      [o.x - 0.15 * o.w, o.y - 0.1 * o.h, o.x + 1.15 * o.w, o.y + 1.1 * o.h],
+    ];
+    for (const [a, b, c, d] of zonas) {
+      const x0 = Math.max(0, a), y0 = Math.max(0, b), w = Math.min(W, c) - x0, h = Math.min(H, d) - y0;
+      if (w < RECORTE_CARA || h < RECORTE_CARA) continue;
+      const r = recortarImagen(imagen, x0 / W, y0 / H, 0, w, h);
+      const vistas = (await detectarCaras(new ImageData(r.data, r.width, r.height)))
+        .map((f) => {
+          const pt = (k) => (f.puntos[k] ? [f.puntos[k][0] * r.width + r.x0, f.puntos[k][1] * r.height + r.y0] : null);
+          const i = pt(0), e = pt(1), cara = { x: f.x + r.x0, y: f.y + r.y0, w: f.w, h: f.h, score: f.score };
+          return { ...cara, ojos: i && e ? [(i[0] + e[0]) / 2, (i[1] + e[1]) / 2] : [cara.x + cara.w / 2, cara.y + 0.3 * cara.h] };
+        })
+        // De esta persona: en la mitad de arriba de su caja, y que no sea la de otra.
+        .filter((f) => f.ojos[0] > o.x && f.ojos[0] < o.x + o.w && f.ojos[1] > o.y - 0.05 * o.h && f.ojos[1] < o.y + 0.7 * o.h
+          && !gente.some((g) => g.cara && cruce(g.cara, f) > 0.4 * areaCaja(f)));
+      if (!vistas.length) continue;
+      vistas.sort((p, q) => q.score * q.h - p.score * p.h);
+      o.cara = vistas[0];
+      o.junto = vistas.slice(1); // dos abrazados que el detector vio como una sola persona
+      break;
+    }
+  }
+  // Las que ya son la cara de otra persona detectada no se repiten.
+  for (const o of gente) if (o.junto) o.junto = o.junto.filter((f) => !gente.some((g) => g !== o && g.cara && cruce(g.cara, f) > 0.4 * areaCaja(f)));
+  return detecciones;
+}
+
+// De píxeles a fracciones (0..1) del campo, con la cara si la hay.
+export function aFracciones(o, W, H) {
+  const r = { x: o.x / W, y: o.y / H, w: o.w / W, h: o.h / H, score: o.score, categoria: o.categoria };
+  const cara = (f) => ({ x: f.x / W, y: f.y / H, w: f.w / W, h: f.h / H, score: f.score, ojos: [f.ojos[0] / W, f.ojos[1] / H] });
+  if (o.cara) { r.cara = cara(o.cara); r.junto = (o.junto || []).map(cara); }
+  return r;
+}
+
 export async function cargarDetectorObjetos({ enWorker = true } = {}) {
   if (enWorker && typeof Worker !== 'undefined') {
     try { return await detectorEnWorker(); } catch (e) { console.warn('Detector en el hilo principal:', e.message); }
@@ -137,6 +186,10 @@ export async function cargarDetectorObjetos({ enWorker = true } = {}) {
     baseOptions: { modelAssetPath: await rutaModelo('objetos', local) },
     runningMode: 'VIDEO', scoreThreshold: 0.3, maxResults: 8,
   });
+  let caras = null;
+  try {
+    caras = await vision.FaceDetector.createFromOptions(archivos, { baseOptions: { modelAssetPath: await rutaModelo('caras', local), delegate: 'CPU' }, runningMode: 'IMAGE', minDetectionConfidence: 0.5 });
+  } catch (e) { console.warn('Sin detector de caras:', e.message); }
   let ts = 0;
   return {
     delegado: det.delegado, modelo: MODELO_OBJETOS, enWorker: false, pasadas: 0,
@@ -149,7 +202,11 @@ export async function cargarDetectorObjetos({ enWorker = true } = {}) {
         }));
       });
       this.pasadas = r.pasadas;
-      return r.detecciones;
+      if (!caras) return r.detecciones;
+      return buscarCaras(imagen, r.detecciones, async (img) => caras.detect(img).detections.map((d) => ({
+        x: d.boundingBox.originX, y: d.boundingBox.originY, w: d.boundingBox.width, h: d.boundingBox.height,
+        score: d.categories[0].score, puntos: d.keypoints.map((k) => [k.x, k.y]),
+      })));
     },
   };
 }
@@ -157,7 +214,7 @@ export async function cargarDetectorObjetos({ enWorker = true } = {}) {
 async function detectorEnWorker() {
   const local = await existe('./vendor/vision_bundle.js');
   const raiz = local ? new URL('./vendor/', location.href).href : CDN;
-  const modelo = await rutaModelo('objetos', local);
+  const [modelo, modeloCaras] = await Promise.all([rutaModelo('objetos', local), rutaModelo('caras', local)]);
   const w = new Worker(new URL('./detector_trabajador.js', import.meta.url));
   const delegado = await new Promise((ok, mal) => {
     // El plazo cuenta desde el último aviso de progreso: con 3G el wasm tarda
@@ -171,7 +228,7 @@ async function detectorEnWorker() {
       else if (e.data.tipo === 'error') { clearTimeout(plazo); mal(new Error(e.data.error)); }
     };
     w.onerror = (e) => { clearTimeout(plazo); mal(new Error(e.message || 'error en el worker')); };
-    w.postMessage({ tipo: 'cargar', raiz, modelo });
+    w.postMessage({ tipo: 'cargar', raiz, modelo, modeloCaras });
   }).catch((e) => { w.terminate(); throw e; });
   const esperas = new Map();
   let n = 0, ts = 0, caido = false;
@@ -191,18 +248,18 @@ async function detectorEnWorker() {
     async detectar(imagen) {
       // Cada pedazo del mosaico va por separado (copiado: no se transfiere el
       // buffer de la imagen entera, que todavía hace falta para los recortes).
-      const uno = (img) => {
+      const uno = (img, tipo = 'detectar') => {
         if (caido) return Promise.resolve([]);
         const id = ++n;
         ts = Math.max(performance.now(), ts + 1);
         return new Promise((ok) => {
           esperas.set(id, ok);
-          w.postMessage({ tipo: 'detectar', id, imagen: img, ts });
+          w.postMessage({ tipo, id, imagen: img, ts });
         });
       };
-      const r = await enMosaico(imagen, uno);
+      const r = await enMosaico(imagen, (img) => uno(img));
       this.pasadas = r.pasadas;
-      return r.detecciones;
+      return buscarCaras(imagen, r.detecciones, (img) => uno(img, 'caras'));
     },
   };
 }

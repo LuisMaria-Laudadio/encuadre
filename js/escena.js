@@ -446,6 +446,8 @@ function anillo(int, fig, r) {
 // al costado no es el sujeto; meterla entera tampoco se puede).
 function prepararObjetos(objetos, fig = null, interior = false) {
   const lista = objetos
+    // Una "cara" floja en un cuerpo dudoso es una estatua, un tronco o una mano.
+    .map((o) => (o.cara && o.score < 0.5 && o.cara.score < 0.75 ? { ...o, cara: undefined } : o))
     // En paisajes el detector inventa bastante (un velero "avión", una montaña
     // entera "avión", una flor "torta"): a lo que no es un ser vivo se le
     // exige más confianza y que no ocupe media foto (eso es fondo, no sujeto).
@@ -453,6 +455,7 @@ function prepararObjetos(objetos, fig = null, interior = false) {
     // de su alrededor: el detector dice "hay una cosa acá" aunque dude qué es.
     .filter((o) => {
       if (area(o) <= 0.002) return false;
+      if (o.cara) return true;
       if (VIVIENTES.has(o.categoria)) return o.score >= 0.35;
       if (o.score >= 0.7) return true; // de cerca llena la foto, y es el tema
       if (o.score >= 0.55) return area(o) <= 0.4;
@@ -468,11 +471,14 @@ function prepararObjetos(objetos, fig = null, interior = false) {
       if (vivo && o.score < 0.5 && area(o) < 0.2) peso = Math.min(peso, 0.45);
       if (FONDOS.has(o.categoria)) peso = Math.min(peso, 0.4);
       // Cortado en el borde (una persona de fondo al costado): no manda.
-      if (tocaBorde(o) && area(o) < 0.25) peso = Math.min(peso, 1) * 0.3;
+      if (tocaBorde(o) && area(o) < 0.25 && !o.cara) peso = Math.min(peso, 1) * 0.3;
       if (o.score < 0.55 && !vivo && interior && pareceVentana(fig, o)) peso *= 0.55;
       // El tamaño pesa poco (raíz cúbica larga): una taza sobre la mesa
       // también puede ser el sujeto, aunque al lado haya algo más grande.
-      return { ...o, vivo, imp: o.score * area(o) ** 0.3 * peso };
+      // Con la cara a la vista es una persona, aunque el detector dude del cuerpo.
+      const score = o.cara ? Math.max(o.score, 0.65) : o.score;
+      if (o.cara) peso = Math.max(peso, PESO_CLASE.person || 1);
+      return { ...o, score, vivo, imp: score * area(o) ** 0.3 * peso };
     })
     .sort((a, b) => b.imp - a.imp);
   const max = lista.length ? lista[0].imp : 0;
@@ -618,6 +624,8 @@ export const ESTILOS = {
     pesos: { limpieza: 4, ubicacion: 3.5, tamano: 2.5, bordes: 2 } },
   simetrico: { nombre: 'Simétrico', q: [0.05, 0.6], horizonte: [1 / 3, 0.5, 2 / 3], puntos: PUNTOS_CENTRO, extra: 'simetria', centrado: true,
     pesos: { simetria: 5 } },
+  // Solo con una cara a la vista: cabeza y hombros.
+  primerplano: { nombre: 'Primer plano', persona: true, q: [0.05, 1], pesos: {} },
   detalle: { nombre: 'Detalle', q: [0.25, 0.95], zoomMin: 2, extra: 'textura', pesos: { textura: 3, tamano: 1, bordes: 0.6, zoom: 0.4 } },
 };
 
@@ -684,6 +692,7 @@ export function prepararDatos({ sal, objetos = [], horizonte = null, anchoCampo 
 //   paisaje: horizonte y nada de adentro, o nada concreto.
 export function tipoEscena(datos) {
   const p = datos.objetos[0];
+  if (p && p.cara && (p.cara.h >= 0.06 || p.h >= 0.3)) return 'persona';
   if (p && p.categoria === 'person' && p.score >= 0.5 && (p.h >= 0.3 || area(p) >= 0.05)) return 'persona';
   // De cerca el detector duda más (le falta cuerpo), pero una caja así de grande no es fondo.
   if (p && p.categoria === 'person' && p.score >= 0.4 && area(p) >= 0.2) return 'persona';
@@ -777,20 +786,27 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
       py += o.imp * (o.categoria === 'person' ? o.y + 0.1 * o.h : o.vivo ? o.y + 0.22 * o.h : o.y + o.h / 2);
       s += o.imp;
     }
-    grupo = { caja, punto: principal.punto || [px / s, py / s], vivo: miembros.some((o) => o.vivo), miembros };
+    if (datos.cabezasDe !== principal) { datos.cabezasDe = principal; datos.cabezas = cabezasDe(datos); }
+    const cabezas = datos.tipo === 'persona' ? datos.cabezas : null;
+    // La línea de los ojos: la de la cara, y en el medio si son varios.
+    const ojos = cabezas && [cabezas.x + cabezas.w / 2, cabezas.w > 1.3 * cabezaDe(principal).w ? cabezas.y + 0.45 * cabezas.h : principal.cara.ojos[1]];
+    grupo = { caja, punto: ojos || principal.punto || [px / s, py / s], vivo: miembros.some((o) => o.vivo), miembros, cabezas };
     // El sujeto principal tiene que entrar; si no, todo lo demás pierde valor.
     // A una persona grande se la puede cortar abajo: alcanza con la cabeza y
     // buena parte del cuerpo (retrato).
     if (datos.tipo === 'persona' && principal.categoria === 'person') {
-      const cabeza = { x: principal.x, y: principal.y, w: principal.w, h: 0.3 * principal.h };
+      const cabeza = cabezas || { x: principal.x, y: principal.y, w: principal.w, h: 0.3 * principal.h };
       const visible = Math.max(0, Math.min(c.y + c.h, principal.y + principal.h) - Math.max(c.y, principal.y)) / principal.h;
-      partes.sujeto = Math.min(fr(principal) + 0.6, fr(cabeza) * limitar(visible / 0.45));
+      // Con la cara ubicada, cortarla (o cortar la de al lado) es lo peor que puede pasar.
+      partes.sujeto = cabezas ? limitar(1 - 3 * (1 - fr(cabeza))) : Math.min(fr(principal) + 0.6, fr(cabeza) * limitar(visible / 0.45));
     } else if (principal.masa && datos.tipo === 'paisaje') partes.sujeto = limitar(contenido / 0.8);
     else partes.sujeto = principal.amplia ? Math.min(fr(principal), 0.2 + 0.8 * limitar(fr(principal.amplia) / 0.97)) : fr(principal);
     // Cortar a alguien por la mitad es lo peor; cortar un objeto, un poco menos.
     let peor = 0;
     for (const o of objetos) {
-      const f = fr(o);
+      // En un retrato se puede cortar abajo; lo feo es partir a alguien de costado.
+      const costado = datos.tipo === 'persona' && o.categoria === 'person' && o.score >= 0.5 && o.y < c.y + c.h && o.y + o.h > c.y;
+      const f = costado ? Math.max(0, Math.min(o.x + o.w, c.x + c.w) - Math.max(o.x, c.x)) / o.w : fr(o);
       // Cerrando sobre un objeto, cortar el fondo (una silla, la ventana) importa poco.
       const fondo = datos.tipo === 'objeto' && o !== principal && !(o.vivo && !dudoso(o)) ? 0.4 : 1;
       if (f > 0.06 && f < 0.93) peor = Math.max(peor, fondo * (o.vivo ? (dudoso(o) ? 0.6 : 1) : o.mancha ? 0.25 : 0.6) * Math.min(1, o.imp / principal.imp + 0.3));
@@ -892,7 +908,7 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
   // Persona más grande que el cuadro: si se corta, que no sea en el cuello,
   // los codos o las rodillas (proporciones de alguien parado).
   if (datos.tipo === 'persona' && principal && principal.categoria === 'person') {
-    const pb = principal, abajo = c.y + c.h;
+    const pb = principal, abajo = c.y + c.h, cab = cabezaDe(pb);
     if (abajo < pb.y + pb.h - 0.01 && abajo > pb.y) {
       const t = (abajo - pb.y) / pb.h;
       let m = 0;
@@ -900,13 +916,14 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
       partes.cortes = Math.min(partes.cortes ?? 1, 1 - 0.8 * m);
     }
     // Aire sobre la cabeza.
-    if (pb.y - c.y < 0.04 * c.h) partes.aire = Math.min(partes.aire ?? 1, 0.2);
+    if (cab) partes.aire = cab.y - c.y < 0.01 * c.h && c.y > 0.002 ? 0.2 : 1;
+    else if (pb.y - c.y < 0.04 * c.h) partes.aire = Math.min(partes.aire ?? 1, 0.2);
   }
 
   // Aire: que el sujeto no quede pegado al borde del cuadro (ni con la
   // cabeza cortada por un pelito). En Detalle se recorta a propósito.
   if (estilo.extra !== 'textura' && !(principal && principal.masa && tipo === 'paisaje')) {
-    const g = grupo.caja;
+    const g = grupo.cabezas || grupo.caja;
     // A una persona se la puede cortar abajo (retrato): ahí no se pide aire.
     const abajo = datos.tipo === 'persona' ? Infinity : c.y + c.h - g.y - g.h;
     const m = Math.min(g.x - c.x, g.y - c.y, c.x + c.w - g.x - g.w, abajo) / c.w;
@@ -951,12 +968,49 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
 // `afuera`: cuánto puede salirse del campo (fracción del lado); 0 = solo adentro.
 // El foco nunca ocupa casi toda la pantalla: como mucho esta parte del lado.
 export const FOCO_MAX = { objeto: 0.6, persona: 0.65, paisaje: 0.62 };
+// Una cara que llena la foto, o varias juntas: el foco se abre lo justo para no cortarlas.
+export const FOCO_CARAS = 0.8;
 // Tamaño del foco según la distancia: algo lejos se ve chico y el foco se
 // cierra sobre eso; algo cerca se ve grande y el foco se abre, hasta el tope.
 export function ladoFoco(datos) {
   const tope = FOCO_MAX[datos.tipo] || FOCO_MAX.objeto, p = datos.objetos[0];
   if (!p || datos.tipo === 'paisaje') return tope;
-  return Math.min(tope, Math.max(p.w, p.h) / 0.8);
+  const cerca = Math.min(tope, Math.max(p.w, p.h) / 0.8);
+  // Con caras a la vista, el foco nunca es tan chico que las corte.
+  const c = datos.tipo === 'persona' && cabezasDe(datos);
+  return c ? Math.min(FOCO_CARAS, Math.max(cerca, 1.12 * Math.max(c.w, c.h))) : cerca;
+}
+
+// Primer plano: la cabeza ocupa poco más de la mitad del cuadro. null si no hay
+// cara, si es demasiado chica para acercarse tanto o si el retrato común ya es eso.
+function ladoPrimerPlano(datos, zoomMax) {
+  const c = datos.tipo === 'persona' && cabezasDe(datos);
+  if (!c) return null;
+  const lado = Math.max(1 / zoomMax, Math.max(c.w, c.h) / 0.58);
+  return Math.max(c.w, c.h) >= 0.06 && lado <= 0.72 * ladoFoco(datos) ? lado : null;
+}
+
+// La cabeza (pelo y mentón incluidos) alrededor de la cara detectada, dentro del campo.
+export function cabezaDe(o) {
+  if (!o || !o.cara) return null;
+  const f = o.cara, x = Math.max(0, f.x - 0.12 * f.w), y = Math.max(0, f.y - 0.38 * f.h);
+  return { x, y, w: Math.min(1, f.x + 1.12 * f.w) - x, h: Math.min(1, f.y + 1.08 * f.h) - y };
+}
+
+// Las cabezas que tienen que entrar juntas: la del principal y las de quienes
+// están con él (de tamaño parecido), mientras quepan en el foco.
+function cabezasDe(datos) {
+  const p = datos.objetos[0];
+  let caja = cabezaDe(p);
+  if (!caja) return null;
+  const otros = [...datos.objetos.filter((o) => o !== p), ...(p.junto || []).map((cara) => ({ cara }))].filter((o) => o.cara && o.cara.h > 0.55 * p.cara.h)
+    .map(cabezaDe).sort((a, b) => Math.hypot(a.x - caja.x, a.y - caja.y) - Math.hypot(b.x - caja.x, b.y - caja.y));
+  for (const c of otros) {
+    const x = Math.min(caja.x, c.x), y = Math.min(caja.y, c.y);
+    const u = { x, y, w: Math.max(caja.x + caja.w, c.x + c.w) - x, h: Math.max(caja.y + caja.h, c.y + c.h) - y };
+    if (Math.max(u.w, u.h) <= 1.06 * FOCO_CARAS) caja = u; // a lo sumo se pierde un poco de pelo
+  }
+  return caja;
 }
 
 export function buscar(datos, estilo, { zoomMax = 2, afuera = 0.25 } = {}) {
@@ -966,16 +1020,17 @@ export function buscar(datos, estilo, { zoomMax = 2, afuera = 0.25 } = {}) {
   // Persona cortada por arriba o por un costado (una mano, media cara): cerrar
   // la recorta más todavía; a lo sumo un toque.
   const quien = datos.tipo === 'persona' && datos.objetos[0];
-  if (quien && (quien.y < 0.01 || quien.x < 0.01 || quien.x + quien.w > 0.99)) zoomMax = Math.min(zoomMax, Math.max(1 / FOCO_MAX.persona, estilo.zoomMin || 1));
-  const lado = estilo === ESTILOS.recomendado ? ladoFoco(datos) : FOCO_MAX.persona;
+  if (quien && !quien.cara && (quien.y < 0.01 || quien.x < 0.01 || quien.x + quien.w > 0.99)) zoomMax = Math.min(zoomMax, Math.max(1 / FOCO_MAX.persona, estilo.zoomMin || 1));
+  const lado = estilo.persona ? ladoPrimerPlano(datos, zoomMax) : estilo === ESTILOS.recomendado ? ladoFoco(datos) : FOCO_MAX.persona;
+  if (!lado) return null;
   const zoomMin = Math.min(zoomMax, Math.max(estilo.zoomMin || 1, 1 / lado));
   // Persona u objeto: el tamaño sale de la distancia, con poco margen. Paisaje: elige la búsqueda.
-  const cerrado = estilo === ESTILOS.recomendado && datos.tipo !== 'paisaje' && datos.objetos.length;
-  const zooms = cerrado ? [1, 1.12, 1.25].map((k) => zoomMin * k).filter((z) => z <= zoomMax + 1e-6)
+  const cerrado = estilo.persona || (estilo === ESTILOS.recomendado && datos.tipo !== 'paisaje' && datos.objetos.length);
+  const zooms = cerrado ? (datos.tipo === 'persona' ? [1] : [1, 1.12, 1.25]).map((k) => zoomMin * k).filter((z) => z <= zoomMax + 1e-6)
     : [zoomMin, ...ZOOMS.filter((z) => z > zoomMin + 0.04 && z <= zoomMax + 1e-6)];
   // El zoom máximo de este equipo (p. ej. ×2,16) también se prueba: para un
   // sujeto chico es el que más lo acerca.
-  if (zooms.length && zoomMax - zooms[zooms.length - 1] > 0.05 && zoomMax <= ZOOMS[ZOOMS.length - 1]) zooms.push(zoomMax);
+  if (datos.tipo !== 'persona' && zooms.length && zoomMax - zooms[zooms.length - 1] > 0.05 && zoomMax <= ZOOMS[ZOOMS.length - 1]) zooms.push(zoomMax);
   if (!zooms.length) return null;
   const mejores = [];
   const probar = (c) => {
@@ -1019,6 +1074,7 @@ function disponible(id, m, { horizonte, zoomMax }) {
     case 'recomendado': return true;
     case 'cielo': case 'tierra': return !!horizonte && (m.partes.horizonte || 0) > 0.6;
     case 'minimalista': return (m.partes.limpieza || 0) >= 0.6 && m.partes.tamano > 0.6 && m.total >= 45;
+    case 'primerplano': return m.partes.sujeto > 0.9;
     case 'simetrico': return (m.partes.simetria || 0) >= 0.7;
     case 'detalle': return zoomMax >= 2 && (m.partes.textura || 0) >= 0.45;
     default: return false;
@@ -1112,7 +1168,7 @@ export function consejoEscena({ resultado, sugerido, vista, horizonte, nivel = n
   // arregla, hay que mover el celular.
   const s0 = resultado.objetos[0], toca = s0 && !s0.masa && e.extra !== 'textura' ? s0 : null;
   const izq = toca && toca.x <= 0.004, der = toca && toca.x + toca.w >= 0.996;
-  const cabeza = toca && toca.categoria === 'person' && toca.y <= 0.002 && toca.h > 0.35;
+  const cabeza = toca && toca.categoria === 'person' && toca.h > 0.35 && (toca.cara ? toca.cara.y <= 0.004 : toca.y <= 0.002);
   const costado = toca && izq !== der && toca.w < 0.5;
   const noEntra = resultado.objetos.length && !resultado.objetos[0].masa && e.extra !== 'textura' && Math.max(sugerido.partes.sujeto, actual.partes.sujeto) < 0.95;
   if (torcido) { texto = 'Enderezá el celular'; aviso = 'torcido'; }

@@ -113,3 +113,22 @@ test('si el detector se cuelga, ✦ igual fija un cuadro (con plazo)', async () 
   }
   assert.deepEqual(errores, []);
 });
+
+// Foto de la NASA, de dominio público (la astronauta Eileen Collins).
+test('retrato: encuentra la cara de verdad y el cuadro la deja entera, con los ojos arriba', async () => {
+  await abrirFoto(require('node:path').join(__dirname, 'recursos', 'retrato.jpg'));
+  await page.click('#botonEscanear');
+  await page.waitForFunction(() => window.encuadre.fijar.fase === 'fijado', null, { timeout: 15000 });
+  const r = await page.evaluate(() => {
+    const { escena, fijar } = window.encuadre, o = escena.objetos.find((x) => x.cara);
+    return { cara: o && o.cara, tipo: fijar.tipo, caja: { ...fijar.objetivo } };
+  });
+  assert.ok(r.cara && r.cara.score > 0.7, 'no encontró la cara');
+  assert.equal(r.tipo, 'persona');
+  const { cara: f, caja: c } = r;
+  assert.ok(f.x >= c.x && f.y >= c.y && f.x + f.w <= c.x + c.w && f.y + f.h <= c.y + c.h, JSON.stringify(r));
+  const v = (f.ojos[1] - c.y) / c.h;
+  assert.ok(v > 0.2 && v < 0.5, `ojos en ${v}`);
+  assert.ok(c.w <= 0.81, `foco de ${c.w}`);
+  assert.deepEqual(errores, []);
+});

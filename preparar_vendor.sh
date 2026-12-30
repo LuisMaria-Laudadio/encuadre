@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Baja MediaPipe Tasks Vision y los modelos (pose y objetos) a ./vendor para que la app
+# Baja MediaPipe Tasks Vision y los modelos (pose, objetos y caras) a ./vendor para que la app
 # funcione sin depender de un CDN (útil para probar offline o en una red cerrada).
 # Si vendor/ está vacío, la app usa el CDN de jsDelivr y el bucket de Google.
 set -euo pipefail
@@ -16,4 +16,6 @@ curl -fsSL -o vendor/pose_landmarker_lite.task \
   https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task
 curl -fsSL -o vendor/efficientdet_lite0.tflite \
   https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite
+curl -fsSL -o vendor/blaze_face_short_range.tflite \
+  https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite
 echo "Listo: $(du -sh vendor | cut -f1) en vendor/"

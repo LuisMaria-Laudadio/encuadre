@@ -12,7 +12,7 @@
 // Al cambiar algo de este archivo, subí VERSION: el navegador instala el nuevo
 // y borra los cachés viejos.
 
-const VERSION = 'v9';
+const VERSION = 'v10';
 const APP = `encuadre-app-${VERSION}`;
 const MODELOS = 'encuadre-modelos-v1'; // no depende de VERSION: no se vuelven a bajar
 
@@ -53,6 +53,7 @@ const ARCHIVOS_MODELOS = [
   'vendor/wasm/vision_wasm_internal.js',
   'vendor/wasm/vision_wasm_internal.wasm',
   'vendor/efficientdet_lite0.tflite',
+  'vendor/blaze_face_short_range.tflite',
   'vendor/pose_landmarker_lite.task',
 ];
 

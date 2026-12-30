@@ -61,7 +61,7 @@ test('el service worker controla la página y sin internet abre la app, carga la
   for (let i = 0; i < 80; i++) {
     const listos = await page.evaluate(async () => {
       const k = (await (await caches.open('encuadre-modelos-v1')).keys()).map((q) => q.url);
-      return k.some((u) => u.endsWith('efficientdet_lite0.tflite')) && k.some((u) => u.endsWith('vision_wasm_internal.wasm'));
+      return k.some((u) => u.endsWith('efficientdet_lite0.tflite')) && k.some((u) => u.endsWith('blaze_face_short_range.tflite')) && k.some((u) => u.endsWith('vision_wasm_internal.wasm'));
     });
     if (listos) break;
     await page.waitForTimeout(250);
@@ -75,7 +75,7 @@ test('el service worker controla la página y sin internet abre la app, carga la
   const modelos = cache['encuadre-modelos-v1'];
   assert.ok(app, `falta el caché de la app: ${Object.keys(cache)}`);
   assert.ok(app[1].some((p) => p.endsWith('/js/app.js')) && app[1].some((p) => p.endsWith('/estilos.css')));
-  assert.ok(modelos && modelos.some((p) => p.endsWith('efficientdet_lite0.tflite')) && modelos.some((p) => p.endsWith('vision_wasm_internal.wasm')), `faltan los modelos: ${modelos}`);
+  assert.ok(modelos && modelos.some((p) => p.endsWith('efficientdet_lite0.tflite')) && modelos.some((p) => p.endsWith('blaze_face_short_range.tflite')) && modelos.some((p) => p.endsWith('vision_wasm_internal.wasm')), `faltan los modelos: ${modelos}`);
 
   await ctx.setOffline(true);
   await page.reload();
