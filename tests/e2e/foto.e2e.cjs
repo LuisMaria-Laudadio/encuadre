@@ -43,7 +43,7 @@ test('con una foto cargada, la IA no corre antes de tocar ✦', async () => {
   const cuenta = await page.evaluate(() => window.cuentaIA);
   assert.deepEqual(cuenta, { analisis: 0, objetos: 0 }, 'la IA corrió sin tocar ✦');
   assert.equal(await fase(page), 'libre');
-  assert.equal(await page.textContent('#botonEscanear'), '✦ Mejor foto');
+  assert.equal(await page.getAttribute('#botonEscanear', 'aria-label'), 'Buscar la mejor foto');
   assert.ok((await zoom(page)) < 1.01, 'sin ✦ no hay zoom');
   assert.deepEqual(errores, []);
 });
@@ -62,7 +62,7 @@ for (const escena of ['atardecer', 'lago', 'arbol', 'borde']) {
     const cuenta = await page.evaluate(() => window.cuentaIA);
     assert.equal(cuenta.analisis, 1, 'una sola búsqueda por toque');
     assert.equal(cuenta.objetos, 1, 'una sola detección de objetos por toque');
-    assert.equal(await page.textContent('#botonEscanear'), '✕');
+    assert.equal(await page.getAttribute('#botonEscanear', 'class'), 'mejorar activo');
     const caja = await page.evaluate(() => window.encuadre.fijar.objetivo);
     assert.ok(caja && caja.w > 0 && caja.w <= 1, `cuadro fijado razonable: ${JSON.stringify(caja)}`);
     if (CON_ZOOM.has(escena)) assert.ok((await zoom(page)) > 1.05);

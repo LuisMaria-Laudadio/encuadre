@@ -741,9 +741,9 @@ function cambiarFase(fase) {
   fijar.fase = fase; fijar.desde = performance.now(); escena.sucio = true; consejoMostrado = '';
   const b = $('botonEscanear');
   const activo = fase !== 'libre';
-  b.classList.toggle('activo', activo);
-  b.setAttribute('aria-label', activo ? 'Soltar el cuadro' : 'Buscar la mejor foto');
-  b.textContent = activo ? '✕' : '✦ Mejor foto';
+  b.classList.toggle('buscando', fase === 'escaneando');
+  b.classList.toggle('activo', activo && fase !== 'escaneando');
+  b.setAttribute('aria-label', fase === 'escaneando' ? 'Cancelar la búsqueda' : activo ? 'Soltar el cuadro' : 'Buscar la mejor foto');
 }
 
 // Tocar ✦: recién acá trabaja la IA, una sola vez. Detecta objetos, analiza
@@ -843,8 +843,8 @@ function pintarOtra() {
   otraPintada = clave;
   b.hidden = !clave;
   b.classList.toggle('de-nuevo', aviso);
-  if (aviso) { b.textContent = '✦ Buscar de nuevo'; b.removeAttribute('aria-label'); return; }
-  b.innerHTML = `<span>✦ Otra</span><i aria-hidden="true">${escena.opciones.map((_, i) => `<u${i === escena.opcion ? ' class="actual"' : ''}></u>`).join('')}</i>`;
+  if (aviso) { b.textContent = 'Buscar de nuevo'; b.removeAttribute('aria-label'); return; }
+  b.innerHTML = `<span>Otra</span><i aria-hidden="true">${escena.opciones.map((_, i) => `<u${i === escena.opcion ? ' class="actual"' : ''}></u>`).join('')}</i>`;
   b.setAttribute('aria-label', `Ver otro encuadre (${escena.opcion + 1} de ${n})`);
 }
 
@@ -1278,11 +1278,11 @@ function posEsquina(d) {
 
 // Barrida mientras escanea: una franja suave que recorre el visor.
 function dibujarBarrida(ctx, W, H, t) {
-  const y = ((t % 900) / 900) * H;
-  const g = ctx.createLinearGradient(0, y - 60 * (ctx.dpr || 1), 0, y);
-  g.addColorStop(0, 'rgba(245,197,24,0)'); g.addColorStop(1, 'rgba(245,197,24,0.28)');
+  const y = ((t % 1100) / 1100) * (H + 120 * (ctx.dpr || 1)), alto = 120 * (ctx.dpr || 1);
+  const g = ctx.createLinearGradient(0, y - alto, 0, y);
+  g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(0.6, 'rgba(255,255,255,0.16)'); g.addColorStop(1, 'rgba(255,255,255,0)');
   ctx.fillStyle = g;
-  ctx.fillRect(0, y - 60 * (ctx.dpr || 1), W, 60 * (ctx.dpr || 1));
+  ctx.fillRect(0, y - alto, W, alto);
 }
 
 function pintarEscena(ahora) {
@@ -1296,7 +1296,7 @@ function pintarEscena(ahora) {
   else if (fase === 'fijando') texto = 'Encuadrando…';
   else if (fase === 'fijado') { const f = consejoFijado(); texto = f.texto; listo = f.listo; inmediato = !f.apuntando && !(f.guiando && !fijar.guia.desde); }
   else if (ahora < avisoToque.hasta) { texto = avisoToque.texto; inmediato = true; }
-  else texto = detObjetos ? 'Apuntá y tocá ✦ Mejor foto' : 'Cargando la IA…';
+  else texto = detObjetos ? 'Apuntá y tocá ✦' : 'Cargando la IA…';
   mostrarConsejo(texto, ahora, inmediato);
   const progreso = progresoAuto(listo && !vistaMeta, ahora);
 
@@ -2426,20 +2426,6 @@ function armarControles() {
   $('botonEscanear').addEventListener('click', escanear);
   $('botonOtra').addEventListener('click', otraOpcion);
   $('chipFiltro').addEventListener('click', tocarFiltro);
-  $('botonGirar').addEventListener('click', async () => {
-    const g = $('botonGirar');
-    if (g.disabled) return;
-    const antes = estado.frontal;
-    estado.frontal = fuente && fuente.tipo === 'video' ? !estado.frontal : false;
-    g.disabled = true;
-    try { await iniciarCamara(); } catch (e) {
-      console.error(e);
-      // Si la otra cámara no abre, se vuelve a la que andaba.
-      estado.frontal = antes;
-      $('textoConsejo').textContent = 'No pude cambiar de cámara'; consejoMostrado = '';
-      try { await iniciarCamara(); } catch (e2) { console.error(e2); $('reactivar').hidden = false; }
-    } finally { g.disabled = false; }
-  });
   $('botonLinterna').addEventListener('click', cambiarLinterna);
   $('reactivar').addEventListener('click', () => {
     if (pista && pista.readyState === 'live' && !pista.muted) reproducir(fuente.el); else reabrir();
@@ -2537,6 +2523,7 @@ function pintarControles() {
   $('insignias').innerHTML = ins.map((t) => `<span class="insignia">${t}</span>`).join('');
   $('opcionesPersonas').hidden = esEscena;
   $('botonEscanear').hidden = !esEscena;
+  $('camara').dataset.modo = estado.modo;
   $('botonPlano').textContent = 'Plano: ' + PLANOS.find(([id]) => id === estado.plano)[1].toLowerCase();
   const disponibles = new Set(escena.disponibles.split(','));
   $('estilos').querySelectorAll('button').forEach((b) => {

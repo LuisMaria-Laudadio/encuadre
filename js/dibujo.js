@@ -10,7 +10,7 @@ const CONEXIONES = [
 
 export function dibujarGrilla(ctx, W, H) {
   ctx.save();
-  ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+  ctx.strokeStyle = 'rgba(255,255,255,0.2)';
   ctx.lineWidth = 1;
   ctx.beginPath();
   for (const f of [1 / 3, 2 / 3]) {
@@ -104,7 +104,7 @@ export function dibujarNivel(ctx, W, H, grados) {
   ctx.save();
   ctx.translate(W / 2, H / 2);
   ctx.strokeStyle = ok ? COLOR.listo : 'rgba(255,255,255,0.8)';
-  ctx.lineWidth = 2 * dpr;
+  ctx.lineWidth = 1.5 * dpr;
   ctx.beginPath(); ctx.moveTo(-largo * 0.62, 0); ctx.lineTo(-largo * 0.42, 0); ctx.moveTo(largo * 0.42, 0); ctx.lineTo(largo * 0.62, 0); ctx.stroke();
   if (!ok) {
     ctx.rotate((-grados * Math.PI) / 180);
@@ -197,8 +197,8 @@ export function dibujarFoco(ctx, W, H, c, etiqueta, fuerza = 1, arriba = false) 
   ctx.roundRect(x, y, w, h, r);
   ctx.fill('evenodd');
   // Resplandor: aros cada vez más anchos y tenues, solo hacia afuera.
-  ctx.fillStyle = `rgba(255,255,255,${(0.034 * fuerza).toFixed(3)})`;
-  for (const a of [1, 1.75, 2.5, 3.5, 4.5, 5.75, 7, 8.5, 10, 12, 14]) {
+  ctx.fillStyle = `rgba(255,255,255,${(0.03 * fuerza).toFixed(3)})`;
+  for (const a of [0.5, 1, 1.75, 2.5, 3.25, 4, 5, 6, 7, 8, 9]) {
     const m = a * dpr;
     ctx.beginPath();
     ctx.roundRect(x - m, y - m, w + 2 * m, h + 2 * m, r + m);
@@ -207,7 +207,7 @@ export function dibujarFoco(ctx, W, H, c, etiqueta, fuerza = 1, arriba = false) 
   }
   if (etiqueta) {
     const texto = etiqueta[0].toUpperCase() + etiqueta.slice(1);
-    ctx.font = `600 ${15 * dpr}px system-ui, -apple-system, sans-serif`;
+    ctx.font = `500 ${13 * dpr}px system-ui, -apple-system, sans-serif`;
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     const tw = ctx.measureText(texto).width, m = 12 * dpr, alto = 20 * dpr;
     const tx = Math.min(Math.max(x + w / 2, tw / 2 + m), W - tw / 2 - m);
@@ -217,42 +217,50 @@ export function dibujarFoco(ctx, W, H, c, etiqueta, fuerza = 1, arriba = false) 
     if (arriba && y - m - alto > m) ty = y - m - alto / 2;
     else if (ty + alto / 2 > piso) ty = y - m - alto / 2;
     if (ty - alto / 2 < m) ty = Math.min(y + h, piso) - m - alto / 2;
-    ctx.fillStyle = 'rgba(0,0,0,0.5)';
-    ctx.beginPath(); ctx.roundRect(tx - tw / 2 - 10 * dpr, ty - 14 * dpr, tw + 20 * dpr, 28 * dpr, 14 * dpr); ctx.fill();
+    ctx.fillStyle = 'rgba(0,0,0,0.42)';
+    ctx.beginPath(); ctx.roundRect(tx - tw / 2 - 11 * dpr, ty - 13 * dpr, tw + 22 * dpr, 26 * dpr, 13 * dpr); ctx.fill();
     ctx.fillStyle = '#fff';
     ctx.fillText(texto, tx, ty);
   }
   ctx.restore();
 }
 
-// La guía para apuntar: un aro en el centro del visor (lo que mueve la persona)
-// y una flecha hasta el centro de la toma. Cuando el aro llega, se pone verde.
+// La guía para apuntar: un aro fino en el centro del visor (lo que mueve la
+// persona) y una flecha delgada, que nace tenue y se afirma en la punta, hasta
+// el centro de la toma. Cuando el aro llega, se llena de verde con una tilde.
 export function dibujarFlecha(ctx, W, H, d, lista = false) {
-  const px = ctx.dpr || 1, r = 13 * px, x0 = W / 2, y0 = H / 2;
+  const px = ctx.dpr || 1, r = 11 * px, x0 = W / 2, y0 = H / 2;
   // Si el centro de la toma se va de la pantalla, la flecha llega hasta el borde.
   const m = 30 * px;
   const x1 = Math.min(W - m, Math.max(m, (d.x + d.w / 2) * W)), y1 = Math.min(H - m, Math.max(m, (d.y + d.h / 2) * H));
   const largo = Math.hypot(x1 - x0, y1 - y0), ux = largo ? (x1 - x0) / largo : 0, uy = largo ? (y1 - y0) / largo : 0;
-  const trazo = (camino, ancho) => {
-    // Borde oscuro por debajo: se ve también sobre un cielo blanco.
-    ctx.strokeStyle = 'rgba(0,0,0,0.35)'; ctx.lineWidth = ancho + 3 * px; ctx.beginPath(); camino(); ctx.stroke();
-    ctx.strokeStyle = lista ? COLOR.listo : '#fff'; ctx.lineWidth = ancho; ctx.beginPath(); camino(); ctx.stroke();
-  };
+  const linea = (...p) => { ctx.beginPath(); ctx.moveTo(p[0], p[1]); for (let i = 2; i < p.length; i += 2) ctx.lineTo(p[i], p[i + 1]); ctx.stroke(); };
+  const color = lista ? COLOR.listo : '#fff';
   ctx.save();
   ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-  trazo(() => ctx.arc(x0, y0, r, 0, 2 * Math.PI), 2.5 * px);
+  // Sombra suave en vez de borde: se ve también sobre un cielo blanco.
+  ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 5 * px;
+  ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 1.5 * px;
+  ctx.beginPath(); ctx.arc(x0, y0, r, 0, 2 * Math.PI);
   if (lista) {
-    trazo(() => { ctx.moveTo(x0 - 5 * px, y0 + 0.5 * px); ctx.lineTo(x0 - 1.5 * px, y0 + 4 * px); ctx.lineTo(x0 + 5.5 * px, y0 - 4 * px); }, 2.5 * px);
-  } else {
-    const a = r + 6 * px, b = largo;
-    if (b - a > 9 * px) {
-      const punta = Math.min(12 * px, (b - a) * 0.6), X = x0 + ux * b, Y = y0 + uy * b;
-      const ala = (s) => [X - ux * punta - s * uy * punta, Y - uy * punta + s * ux * punta];
-      trazo(() => { ctx.moveTo(x0 + ux * a, y0 + uy * a); ctx.lineTo(X, Y); ctx.moveTo(...ala(1)); ctx.lineTo(X, Y); ctx.lineTo(...ala(-1)); }, 4 * px);
-    } else if (largo > 3 * px) {
-      // Ya casi: queda solo el punto al que hay que llegar.
-      ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(x1, y1, 4 * px, 0, 2 * Math.PI); ctx.fill();
-    }
+    ctx.fill();
+    ctx.shadowBlur = 0; ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.75 * px;
+    linea(x0 - 4.2 * px, y0 + 0.3 * px, x0 - 1.2 * px, y0 + 3.3 * px, x0 + 4.5 * px, y0 - 3.2 * px);
+    ctx.restore();
+    return;
+  }
+  ctx.stroke();
+  if (largo > r + 14 * px) {
+    const a = r + 5 * px, X = x0 + ux * largo, Y = y0 + uy * largo, p = 6.5 * px;
+    const g = ctx.createLinearGradient(x0 + ux * a, y0 + uy * a, X, Y);
+    g.addColorStop(0, 'rgba(255,255,255,0.25)'); g.addColorStop(0.7, '#fff');
+    ctx.strokeStyle = g;
+    linea(x0 + ux * a, y0 + uy * a, X, Y);
+    ctx.strokeStyle = '#fff';
+    linea(X - (ux - uy * 0.75) * p, Y - (uy + ux * 0.75) * p, X, Y, X - (ux + uy * 0.75) * p, Y - (uy - ux * 0.75) * p);
+  } else if (largo > 2 * px) {
+    // Ya casi: queda solo el punto al que hay que llegar.
+    ctx.beginPath(); ctx.arc(x1, y1, 2.75 * px, 0, 2 * Math.PI); ctx.fill();
   }
   ctx.restore();
 }
