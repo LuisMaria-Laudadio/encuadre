@@ -1,7 +1,7 @@
 // Opciones de encuadre de una misma escena (js/opciones.js).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { opcionesEncuadre, proximaOpcion, nombrarToma, textoToma, OPCIONES_MAX } from '../js/opciones.js';
+import { opcionesEncuadre, proximaOpcion, seRepite, nombrarToma, textoToma, OPCIONES_MAX } from '../js/opciones.js';
 
 const c = (x, y, w) => ({ x, y, w, h: w });
 const resultado = (extra = {}) => ({
@@ -61,4 +61,11 @@ test('el nombre dice qué clase de foto es, con poco texto', () => {
   assert.equal(t({ tipo: 'objeto', texto: '' }), 'Objeto');
   assert.equal(t({ tipo: 'algo nuevo', texto: 'barco' }), 'Barco');
   assert.equal(t({ tipo: 'paisaje', texto: 'luz', aviso: 'sinSujeto' }), '');
+});
+
+test('el retoque de una alternativa no la puede volver igual a la primera', () => {
+  const c = (x, y, w = 0.56) => ({ x, y, w, h: w }), ops = [{ caja: c(0.35, 0.25) }, { caja: c(0.1, 0.05) }];
+  assert.equal(seRepite(c(0.33, 0.22), c(0.1, 0.05), ops), true);
+  assert.equal(seRepite(c(0.12, 0.07), c(0.1, 0.05), ops), false);
+  assert.equal(seRepite(c(0.34, 0.24), c(0.35, 0.25), ops), false); // retocar la propia está bien
 });

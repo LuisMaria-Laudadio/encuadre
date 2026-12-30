@@ -65,6 +65,39 @@ const normalizar = (a) => { let m = 0; for (const v of a) if (v > m) m = v; if (
 // No es un retrato; lo que importa es lo demás de la escena.
 export const esPedazo = (o) => o.categoria === 'person' && !!o.sinCara && (o.score < 0.5 || o.y < 0.012);
 
+// Dónde termina el cielo (o el fondo liso de arriba) en cada columna: es el
+// contorno de lo que se recorta contra él (torres, cúpulas, árboles, picos).
+// Se inunda desde el borde de arriba mientras el color cambie de a poco. Un
+// pájaro, el sol o una nubecita no cortan: abajo tiene que haber algo de verdad.
+export function contornoCielo(L, A, B, w, h) {
+  const n = w * h, cielo = new Uint8Array(n), cola = new Int32Array(n);
+  let fin = 0;
+  const salto = (i, j) => Math.hypot(L[i] - L[j], 1.4 * (A[i] - A[j]), B[i] - B[j]);
+  const rugoso = (i) => {
+    const x = i % w, y = (i / w) | 0;
+    return Math.max(salto(y * w + Math.max(0, x - 1), y * w + Math.min(w - 1, x + 1)), salto(Math.max(0, y - 1) * w + x, Math.min(h - 1, y + 1) * w + x));
+  };
+  const entra = (i) => { if (!cielo[i] && rugoso(i) < 0.085) { cielo[i] = 1; cola[fin++] = i; } };
+  for (let x = 0; x < w; x++) entra(x);
+  for (let k = 0; k < fin; k++) {
+    const i = cola[k], x = i % w;
+    if (x > 0) entra(i - 1);
+    if (x < w - 1) entra(i + 1);
+    if (i >= w) entra(i - w);
+    if (i < n - w) entra(i + w);
+  }
+  const alto = Math.max(3, Math.round(0.14 * h)), y = new Float32Array(w);
+  for (let x = 0; x < w; x++) {
+    let k = 0, y0 = h;
+    for (let j = 0; j < h; j++) {
+      if (cielo[j * w + x]) k = 0;
+      else if (++k >= alto) { y0 = j - k + 1; break; }
+    }
+    y[x] = y0 / h;
+  }
+  return y;
+}
+
 export function mapaSaliencia(rgba, w, h) {
   const n = w * h;
   let L = new Float32Array(n), A = new Float32Array(n), B = new Float32Array(n);
@@ -80,6 +113,7 @@ export function mapaSaliencia(rgba, w, h) {
   brillo /= n;
   // Datos de color para sugerir un preset (ver sugerirPreset en presets.js).
   const color0 = { brillo, saturacion: sat / n, calidez: calidez / n, verde: verde / n, azul: azul / n, contraste: Math.sqrt(Math.max(0, brillo2 / n - brillo * brillo)) };
+  const cielo = contornoCielo(L, A, B, w, h);
   L = desenfocar(L, w, h); A = desenfocar(A, w, h); B = desenfocar(B, w, h);
   let mL = 0, mA = 0, mB = 0;
   for (let i = 0; i < n; i++) { mL += L[i]; mA += A[i]; mB += B[i]; }
@@ -103,7 +137,7 @@ export function mapaSaliencia(rgba, w, h) {
   const { relieve, confianza } = relieveEnFranjas(L, A, B, w, h);
   const entorno = centroEntorno(L, A, B, w, h);
   const forma = mapaForma(L, A, B, w, h);
-  return { mapa: normalizar(mapa), w, h, brillo, luma: L, detalle: detalleCrudo, color: color0, relieve, confianza, entorno, forma };
+  return { mapa: normalizar(mapa), w, h, brillo, luma: L, detalle: detalleCrudo, color: color0, relieve, confianza, entorno, forma, cielo };
 }
 
 // Desenfoque de caja separable de radio r: cuesta lo mismo con cualquier
@@ -610,7 +644,7 @@ const PUNTOS_TERCIOS = [[1 / 3, 1 / 3, 1], [2 / 3, 1 / 3, 1], [1 / 3, 2 / 3, 1],
 const PUNTOS_CENTRO = [[0.5, 0.5, 1], [0.5, 1 / 3, 0.95], [0.5, 2 / 3, 0.9]];
 
 const CAMPO = { x: 0, y: 0, w: 1, h: 1 };
-const PESOS = { sujeto: 2.5, cortes: 2.5, tamano: 2, ubicacion: 2.5, bordes: 1.2, horizonte: 1, zoom: 1.5, aire: 1.2 };
+const PESOS = { sujeto: 2.5, cortes: 2.5, tamano: 2, ubicacion: 2.5, bordes: 1.2, horizonte: 1, zoom: 1.5, aire: 1.2, punta: 3 };
 // Debajo de esta confianza (ver relieveEnFranjas) no hay sujeto: no se inventa uno.
 export const CONFIANZA_MINIMA = 0.15;
 export const ZOOMS = [1, 1.12, 1.25, 1.37, 1.5, 1.75, 2, 2.25, 2.5, 3];
@@ -682,10 +716,18 @@ export function prepararDatos({ sal, objetos = [], horizonte = null, anchoCampo 
   const datos = {
     int: integral(sal), intDet: integral({ mapa: sal.detalle, w: sal.w, h: sal.h }),
     luma: sal.luma, w: sal.w, h: sal.h, objetos: objs, anchoCampo, zoomMax,
-    interior, energia,
+    interior, energia, cielo: sal.cielo, punta: null,
     sujetoSal: objs.length || confianza < CONFIANZA_MINIMA ? null : sujetoPorSaliencia(sal), horizonte,
     confianza: detectados.length ? 1 : confianza,
   };
+  if (objs.length && objs[0].masa && !interior) {
+    const m = objs[0], p = datos.punta = puntaDe(sal.cielo, m);
+    // La punta es fina y la masa no la ve: una torre llega hasta ella.
+    if (p && p.torre && p.y < m.y) {
+      const sube = m.y - p.y, a = m.amplia;
+      objs[0] = { ...m, y: p.y, h: m.h + sube, punto: m.punto && [m.punto[0], m.punto[1] - sube / 2], amplia: a && a.y > p.y ? { ...a, y: p.y, h: a.y + a.h - p.y } : a };
+    }
+  }
   datos.tipo = tipoEscena(datos);
   return datos;
 }
@@ -695,6 +737,24 @@ export function prepararDatos({ sal, objetos = [], horizonte = null, anchoCampo 
 //     figura chiquita en un paisaje grande sigue siendo paisaje).
 //   objeto: una cosa concreta (detectada o una mancha compacta), sobre todo adentro.
 //   paisaje: horizonte y nada de adentro, o nada concreto.
+// La punta de lo que se recorta contra el cielo, dentro de la masa principal:
+// { x, y, torre }. `torre`: angosta y alta (una torre, una cúpula, un árbol), no
+// un cerro. null si no hay cielo arriba o lo que asoma está lejos de la masa.
+export function puntaDe(cielo, masa) {
+  if (!cielo || !masa) return null;
+  const n = cielo.length, a = masa.amplia || masa;
+  const desde = Math.max(0, Math.floor(a.x * n)), hasta = Math.min(n - 1, Math.ceil((a.x + a.w) * n) - 1);
+  let k = -1;
+  for (let i = desde; i <= hasta; i++) if (k < 0 || cielo[i] < cielo[k]) k = i;
+  if (k < 0 || cielo[k] < a.y - 0.2 || cielo[k] > a.y + 0.5 * a.h) return null;
+  let i0 = k, i1 = k;
+  while (i0 > 0 && cielo[i0 - 1] < cielo[k] + 0.12) i0--;
+  while (i1 < n - 1 && cielo[i1 + 1] < cielo[k] + 0.12) i1++;
+  const torre = (i1 - i0 + 1) / n <= 0.36;
+  // Pegada al borde de arriba solo cuenta si es una torre: si no, no hay cielo.
+  return cielo[k] < 0.012 && !(torre && i0 > 0 && i1 < n - 1) ? null : { x: (k + 0.5) / n, y: cielo[k], torre, base: a.y + a.h };
+}
+
 export function tipoEscena(datos) {
   const p = datos.objetos[0];
   if (p && p.cara && (p.cara.h >= 0.06 || p.h >= 0.3)) return 'persona';
@@ -885,6 +945,8 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
       for (const t of estilo.horizonte || [1 / 3, 2 / 3]) m = Math.max(m, gauss(Math.max(0, Math.abs(vh - t) - llano), 0.05));
       partes.horizonte = m;
     } else if (estilo.requiere === 'horizonte') partes.horizonte = 0;
+    // Pegado al borde de abajo o de arriba: ni está ni deja de estar.
+    else if (estilo === ESTILOS.recomendado && datos.punta && vh > -0.02 && vh < 1.06) partes.horizonte = 0.1;
   }
 
   // Criterio propio del estilo.
@@ -935,6 +997,17 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
     partes.aire = Math.min(partes.aire ?? 1, m >= 0 ? limitar(0.3 + 0.7 * m / 0.06) : 0);
   }
 
+  // Lo que se recorta contra el cielo va con su punta: ni la torre, ni la cúpula,
+  // ni el pico cortados por el borde de arriba.
+  if (datos.punta && principal && principal.masa && estilo === ESTILOS.recomendado) {
+    const n = datos.cielo.length, i0 = Math.max(0, Math.ceil((c.x + 0.04 * c.w) * n)), i1 = Math.min(n - 1, Math.floor((c.x + 0.96 * c.w) * n) - 1);
+    let corte = 0;
+    for (let i = i0; i <= i1; i++) if (datos.cielo[i] >= datos.punta.y - 1e-6) corte = Math.max(corte, c.y + 0.03 - datos.cielo[i]);
+    partes.punta = 1 - limitar(corte / 0.1);
+    // Y si es una torre, que esté en el cuadro.
+    if (datos.punta.torre && (datos.punta.x < c.x + 0.08 * c.w || datos.punta.x > c.x + 0.92 * c.w)) partes.punta = 0;
+  }
+
   let suma = 0, pesos = 0;
   for (const [k, val] of Object.entries(partes)) {
     // Persona u objeto: cerrar bien sobre el sujeto pesa más que en un paisaje.
@@ -959,7 +1032,7 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
   }
   const factor = estilo.extra === 'textura'
     ? 0.8 + 0.2 * partes.ubicacion
-    : (0.35 + 0.65 * partes.sujeto) * (datos.tipo === 'persona' ? 0.6 + 0.4 * partes.ubicacion : 0.75 + 0.25 * partes.ubicacion);
+    : (0.35 + 0.65 * partes.sujeto) * (0.7 + 0.3 * (partes.punta ?? 1)) * (datos.tipo === 'persona' ? 0.6 + 0.4 * partes.ubicacion : 0.75 + 0.25 * partes.ubicacion);
   // Lo que queda fuera de lo que ve la cámara es desconocido: se apuesta con cautela.
   const fuera = 1 - area(interseccion(c, CAMPO)) / area(c);
   // Un sujeto que apenas se despega del fondo tampoco da una gran foto.
@@ -976,6 +1049,7 @@ export const FOCO_MAX = { objeto: 0.54, persona: 0.58, paisaje: 0.56 };
 // Una cara que llena la foto, o varias juntas: el foco se abre lo justo para no cortarlas.
 export const FOCO_CARAS = 0.72;
 export const FOCO_GRUPO = 0.8;
+export const FOCO_TORRE = 0.64; // una torre en un paisaje
 // Tamaño del foco según la distancia: algo lejos se ve chico y el foco se
 // cierra sobre eso; algo cerca se ve grande y el foco se abre, hasta el tope.
 export function ladoFoco(datos) {
@@ -985,6 +1059,11 @@ export function ladoFoco(datos) {
   if (datos.tipo !== 'persona' && p.categoria && p.categoria !== 'person' && p.score >= 0.55) {
     const lado = 1.05 * Math.max(p.w, p.h);
     if (lado > tope) return Math.min(FOCO_CARAS, lado);
+  }
+  // Una torre más alta que el foco: se abre para que entre lo más posible.
+  if (p.masa && datos.punta && datos.punta.torre) {
+    const lado = 1.06 * (datos.punta.base - datos.punta.y);
+    if (lado > tope) return Math.min(datos.tipo === 'paisaje' ? FOCO_TORRE : FOCO_CARAS, lado);
   }
   if (datos.tipo === 'paisaje') return tope;
   const cerca = Math.min(tope, Math.max(p.w, p.h) / 0.88);

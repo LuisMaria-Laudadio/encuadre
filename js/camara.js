@@ -166,6 +166,31 @@ export function decidirApuntado(c, ms) {
   return falta > (ms >= APUNTAR_MS ? 0.33 : 0.12);
 }
 
+// Guía para centrar la toma: de la mira (el centro del visor) al centro del
+// cuadro `d` (0..1 de la pantalla). `falta`: distancia en partes del ancho.
+export const GUIA = { minima: 0.07, centro: 0.05, suelta: 0.08, firme: 260, espera: 9000, avance: 5000 };
+export function guiaHacia(d, ancho, alto) {
+  const dx = (d.x + d.w / 2 - 0.5) * ancho, dy = (d.y + d.h / 2 - 0.5) * alto, largo = Math.hypot(dx, dy);
+  const partes = [];
+  // Solo se nombra un lado si pesa: "arriba y a la izquierda" cuando va en diagonal.
+  if (Math.abs(dy) > 0.38 * largo) partes.push(dy > 0 ? 'abajo' : 'arriba');
+  if (Math.abs(dx) > 0.38 * largo) partes.push(dx > 0 ? 'a la derecha' : 'a la izquierda');
+  const hacia = partes.length === 1 && partes[0][1] !== ' ' ? 'hacia ' + partes[0] : partes.join(' y ');
+  return { dx, dy, falta: largo / ancho, hacia };
+}
+
+// Un paso de la guía: se da por centrada recién cuando la mira se queda un
+// momento sobre el centro (y no se suelta por un temblor). Si no hay avance por
+// un rato, no se insiste más. Devuelve { fin, centrada }.
+export function pasoGuia(g, falta, ahora) {
+  if (g.vence === undefined) { g.vence = ahora + GUIA.espera; g.menor = falta; g.desde = 0; }
+  if (falta < g.menor - 0.02) { g.menor = falta; g.vence = Math.max(g.vence, ahora + GUIA.avance); }
+  if (falta > (g.desde ? GUIA.suelta : GUIA.centro)) g.desde = 0;
+  else if (!g.desde) g.desde = ahora;
+  const centrada = !!g.desde && ahora - g.desde >= GUIA.firme;
+  return { centrada, fin: centrada || (!g.desde && ahora >= g.vence) };
+}
+
 // El cuadro que se muestra: va hacia el objetivo de a poco en cada cuadro de
 // pantalla (el seguimiento lo mide unas 11 veces por segundo, y dibujarlo tal
 // cual lo haría avanzar a saltos). Otra `epoca` = otra toma: arranca de cero.

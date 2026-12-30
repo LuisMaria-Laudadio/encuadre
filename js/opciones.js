@@ -42,6 +42,9 @@ export function proximaOpcion(opciones, vistas) {
   return (i + 1) % opciones.length;
 }
 
+// ¿`nueva` (el retoque de `pedida`) se volvió igual a otra de las opciones?
+export const seRepite = (nueva, pedida, opciones) => opciones.some((o) => iou(o.caja, pedida) < DISTINTO && iou(o.caja, nueva) >= DISTINTO);
+
 const mayuscula = (t) => (t ? t[0].toUpperCase() + t.slice(1) : '');
 
 // Qué foto es, en dos partes cortas: { icono, clase, detalle }.

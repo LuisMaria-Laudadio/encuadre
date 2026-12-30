@@ -17,16 +17,16 @@ import { revelarImagen, tomar, liberar, girar } from './revelado.js';
 import { cuartosDeGiro } from './captura.js';
 import { abrirGaleria, nuevoId, unir, pendientes, nombresUnicos, conFecha, pedirPersistencia } from './galeria.js';
 import { NOMBRES, ESTILOS } from './escena.js';
-import { opcionesEncuadre, proximaOpcion, nombrarToma, textoToma } from './opciones.js';
+import { opcionesEncuadre, proximaOpcion, seRepite, nombrarToma, textoToma } from './opciones.js';
 import { escucharGestos } from './gestos.js';
 import {
   COLOR, dibujarGrilla, dibujarCaja, dibujarFantasma, dibujarEsqueleto, dibujarNivel, svgPose,
-  dibujarObjetos, dibujarHorizonte, dibujarFoco, svgIcono,
+  dibujarObjetos, dibujarHorizonte, dibujarFoco, dibujarFlecha, svgIcono,
 } from './dibujo.js';
 import {
   rangoZoom, botonesZoom, escalarCaja, centrada, dentroDelCampo,
   tamanoSalida, grises, parecido, magnitudGiro, suavizar, umbralQuieto,
-  desvio, limitarAlCampo, decidirApuntado, seguirSuave, cadaLectura, transformFoco, contenida,
+  desvio, limitarAlCampo, decidirApuntado, guiaHacia, pasoGuia, GUIA, seguirSuave, cadaLectura, transformFoco, contenida,
 } from './camara.js';
 
 const $ = (id) => document.getElementById(id);
@@ -733,7 +733,7 @@ function aCampo(u, v) {
 const lt = document.createElement('canvas');
 const ct = lt.getContext('2d', { willReadFrequently: true });
 const RASTREO_ANCHO = 80, CADA_RASTREO = 90;
-const fijar = { fase: 'libre', desde: 0, caja: null, base: null, objetivo: null, arrastre: null, ultimaInteraccion: 0, ultimoRastreo: 0, pedidoDesde: 0, apuntando: false, lente: false, epoca: 0, pedido: 0 };
+const fijar = { fase: 'libre', desde: 0, caja: null, base: null, objetivo: null, arrastre: null, ultimaInteraccion: 0, ultimoRastreo: 0, pedidoDesde: 0, apuntando: false, guia: null, corrido: { x: 0, y: 0 }, mov: { x: 0, y: 0 }, lente: false, epoca: 0, pedido: 0 };
 
 function cambiarFase(fase) {
   fijar.fase = fase; fijar.desde = performance.now(); escena.sucio = true; consejoMostrado = '';
@@ -763,7 +763,7 @@ async function escanear() {
     const toma = tomarCuadro();
     // Desde este cuadro se sigue el movimiento de la mano: cuando la búsqueda
     // termine, el foco cae sobre lo que se eligió y no donde estaba al tocar.
-    analista.reiniciarRastreo(); fijar.epocaToma = ++fijar.epoca; fijar.mov = { x: 0, y: 0 }; fijar.objetivo = null;
+    analista.reiniciarRastreo(); fijar.epocaToma = ++fijar.epoca; fijar.mov = { x: 0, y: 0 }; fijar.corrido = { x: 0, y: 0 }; fijar.objetivo = null;
     fijar.ultimoRastreo = -1e9; rastrear(t0);
     // Con plazo: si el detector se cuelga, se sigue solo con la imagen. La
     // primera detección arma el modelo y tarda más: se le da más margen para
@@ -827,7 +827,8 @@ function otraOpcion() {
   const o = escena.opciones[escena.opcion];
   // Si ya estaba acercada, la vista va directo de un cuadro al otro.
   const directo = fijar.entrado && !fijar.apuntando;
-  proponerCuadro(escena.r, { ...o, caja: deEscaneo(o.caja) });
+  sumarCorrido();
+  proponerCuadro(escena.r, { ...o, caja: correr(deEscaneo(o.caja)) });
   fijarCuadro({ directo });
 }
 
@@ -848,7 +849,7 @@ function pintarOtra() {
 function soltarFijado() {
   cambiarFase('libre');
   fijar.caja = fijar.objetivo = fijar.arrastre = null;
-  fijar.apuntando = false;
+  fijar.apuntando = false; fijar.guia = null; fijar.refirmar = false;
   vistaMeta = { x: 0, y: 0, w: 1, h: 1 };
   // Con lente: vuelve a la principal (1×), como el zoom digital vuelve a 1×.
   if (optico.rango && Math.abs(optico.actual - 1) > 0.01) {
@@ -860,6 +861,14 @@ function soltarFijado() {
 const aEscaneo = (c) => escalarCaja(c, (escena.opticoEscaneo || optico.actual) / optico.actual);
 const deEscaneo = (c) => c && escalarCaja(c, optico.actual / (escena.opticoEscaneo || optico.actual));
 
+// Cuánto se corrió la escena desde el escaneo por mover el celular (al apuntar):
+// las otras opciones y el refinado siguen en las coordenadas del escaneo.
+const correr = (c, s = 1) => c && { ...c, x: c.x + s * fijar.corrido.x, y: c.y + s * fijar.corrido.y };
+function sumarCorrido() {
+  fijar.corrido = { x: fijar.corrido.x + fijar.mov.x, y: fijar.corrido.y + fijar.mov.y };
+  fijar.mov = { x: 0, y: 0 };
+}
+
 // Cambiar de estilo con un cuadro fijado: se recalcula con el mismo análisis
 // (sin volver a mirar) y se propone el cuadro del estilo nuevo.
 async function reproponer() {
@@ -869,7 +878,8 @@ async function reproponer() {
   if (!r || id !== escena.escaneos || estado.modo !== 'escena' || fijar.fase === 'libre' || fijar.fase === 'escaneando') return;
   escena.opciones = opcionesEncuadre(r, escena.vistaEscaneo);
   escena.opcion = 0;
-  proponerCuadro(r, { ...escena.opciones[0], caja: deEscaneo(escena.opciones[0].caja) });
+  sumarCorrido();
+  proponerCuadro(r, { ...escena.opciones[0], caja: correr(deEscaneo(escena.opciones[0].caja)) });
   fijarCuadro();
 }
 
@@ -881,7 +891,7 @@ function proponerCuadro(r, o = opcionesEncuadre(r, vista)[0]) {
   fijar.variante = o.principal ? 'recomendado' : o.estilo; // la principal no lleva apellido
   fijar.vivo = !!(r.objetos && r.objetos[0] && r.objetos[0].vivo);
   if (!escena.opciones.length) escena.opciones = [o];
-  escena.vistas.push(aEscaneo(o.caja));
+  escena.vistas.push(aEscaneo(correr(o.caja, -1)));
   fijar.descripcion = r.descripcion || null;
   fijar.tipo = r.tipo || null;
   // Lo que el motor avisa (torcido, no entra, poca luz, sin sujeto, estilo que no aplica) manda sobre el "Listo".
@@ -899,14 +909,15 @@ async function fijarCuadro({ directo = false, epocaToma = null } = {}) {
   // Con el tamaño elegido, el analizador busca la mejor posición cerca.
   let caja = pedida;
   try {
-    const r = await analista.pedir({ refinar: aEscaneo(pedida), estilo: fijar.estilo || estado.estilo, afuera: 0 });
-    if (r && r.refinada) { caja = deEscaneo(r.refinada.caja); fijar.total = r.refinada.total; fijar.descripcion = r.descripcion || fijar.descripcion; }
+    const r = await analista.pedir({ refinar: aEscaneo(correr(pedida, -1)), estilo: fijar.estilo || estado.estilo, afuera: 0 });
+    // Si el retoque la lleva hacia otra de las opciones, deja de ser "otra": queda como estaba.
+    if (r && r.refinada && !seRepite(r.refinada.caja, aEscaneo(correr(pedida, -1)), escena.opciones)) { caja = correr(deEscaneo(r.refinada.caja)); fijar.total = r.refinada.total; fijar.descripcion = r.descripcion || fijar.descripcion; }
   } catch (e) { console.error(e); }
   if (fijar.fase !== 'fijando' || id !== fijar.pedido || estado.modo !== 'escena') return;
   fijar.caja = caja; fijar.base = { ...caja }; fijar.objetivo = { ...caja };
   const entera = caja.w >= vista.w * 0.95;
   if (!entera && epocaToma !== null && epocaToma === fijar.epoca) moverObjetivo();
-  else { analista.reiniciarRastreo(); fijar.epoca++; }
+  else { analista.reiniciarRastreo(); fijar.epoca++; fijar.mov = { x: 0, y: 0 }; }
   // Primero se muestra el cuadro sobre la vista entera, con su nombre, para
   // que se vea qué eligió; recién después se acerca (o antes, si se toca).
   // Si el cuadro es la vista entera (sin sujeto o ya está bien), no hay nada que mostrar.
@@ -915,6 +926,10 @@ async function fijarCuadro({ directo = false, epocaToma = null } = {}) {
   fijar.presentarHasta = sinZoom || directo ? 0 : fijar.presentaDesde + PRESENTAR_MS;
   fijar.entrado = false;
   fijar.apuntando = false;
+  // Con la cámara y la toma a un costado, una flecha guía para centrarla y el
+  // zoom espera: así se acerca al medio, que es donde la lente da lo mejor.
+  fijar.guia = !sinZoom && !directo && fuente.tipo === 'video' && guiaHacia(aVista(fijar.objetivo), cuadroW, cuadroH).falta > GUIA.minima ? {} : null;
+  if (fijar.guia) fijar.presentarHasta = Infinity;
   fijar.mostrado = fijar.pintado = null;
   cambiarFase('fijado');
   if (sinZoom || directo) entrarAlCuadro();
@@ -925,6 +940,7 @@ const PRESENTAR_MS = 2000, PRESENTA_CIERRE = 550;
 function entrarAlCuadro() {
   if (fijar.fase !== 'fijado' || fijar.entrado) return;
   fijar.entrado = true;
+  fijar.refirmar = !!fijar.guia; fijar.guia = null;
   const caja = fijar.objetivo;
   // Un solo movimiento y todo digital: cambiar de lente en el medio frenaba el
   // zoom dos veces. La foto sale igual en alta (takePhoto).
@@ -1215,22 +1231,28 @@ function cicloFijar(ahora) {
       fijar.mostrado = seguirSuave(antes, fijar.objetivo, ahora, fijar.epoca);
       const p = fijar.pintado, m = fijar.mostrado;
       if (ahora - fijar.presentaDesde < PRESENTA_CIERRE + 50 || !p || Math.hypot((m.x - p.x) * cuadroW, (m.y - p.y) * cuadroH) > 0.4) escena.sucio = true;
+      if (fijar.guia && ahora - fijar.presentaDesde > PRESENTA_CIERRE) {
+        const antes = !!fijar.guia.desde;
+        if (pasoGuia(fijar.guia, guiaHacia(aVista(m), cuadroW, cuadroH).falta, ahora).fin) fijar.presentarHasta = 0;
+        if (antes !== !!fijar.guia.desde) escena.sucio = true;
+      }
       if (ahora >= fijar.presentarHasta) entrarAlCuadro();
-    } else actualizarApuntado(ahora);
+    } else {
+      actualizarApuntado(ahora);
+      // Apuntando se movió el celular: "la misma escena" ahora es lo que se ve acá.
+      if (fijar.refirmar && !vistaMeta && !fijar.apuntando) { fijar.refirmar = false; if (escena.firma) escena.firma = { ...escena.firma, gris: firmaActual() }; }
+    }
   }
 }
 
 // Consejo mientras está fijado: hacia dónde mover el celular, o listo.
 function consejoFijado() {
-  if (!fijar.entrado) return { texto: 'Esta es tu toma · tocá para acercarte ya', listo: false, apuntando: false, presentando: true };
-  const o = fijar.objetivo, m = limitarAlCampo(o);
-  if (fijar.apuntando) {
-    const dx = o.x - m.x, dy = o.y - m.y, partes = [];
-    if (Math.abs(dx) > 0.01) partes.push((dx > 0) !== estado.frontal ? 'a la derecha' : 'a la izquierda');
-    if (Math.abs(dy) > 0.01) partes.push(dy > 0 ? 'abajo' : 'arriba');
-    const hacia = partes.length === 1 && !partes[0].startsWith('a la') ? 'hacia ' + partes[0] : partes.join(' y ');
-    return { texto: `Mové el celular ${hacia || 'un poco'}`, listo: false, apuntando: true };
+  if (!fijar.entrado && fijar.guia) {
+    const g = guiaHacia(aVista(fijar.mostrado || fijar.objetivo), cuadroW, cuadroH);
+    return { texto: fijar.guia.desde ? '¡Ahí! Quedate quieto…' : `Mové el celular ${g.hacia}`, listo: false, apuntando: false, presentando: true, guiando: true };
   }
+  if (!fijar.entrado) return { texto: 'Esta es tu toma · tocá para acercarte ya', listo: false, apuntando: false, presentando: true };
+  if (fijar.apuntando) return { texto: `Mové el celular ${guiaHacia(aVista(fijar.objetivo), cuadroW, cuadroH).hacia || 'un poco'}`, listo: false, apuntando: true };
   if (vistaMeta) return { texto: 'Centrado · encuadrando…', listo: false, apuntando: false };
   const a = fijar.aviso;
   // "Enderezá" con el sensor de nivel se va solo cuando el celular queda derecho.
@@ -1241,28 +1263,6 @@ function consejoFijado() {
   // "los detalles" es no saber qué hay: mejor decir solo que está bien.
   if (d && /^detalles /.test(d.texto || '')) return { texto: '¡Buen encuadre! Sacá la foto', listo: true, apuntando: false };
   return { texto: d && d.consejo ? d.consejo : '¡Listo! Sacá la foto', listo: true, apuntando: false };
-}
-
-// Línea punteada de la mira al centro del cuadro: por dónde ir.
-function dibujarCamino(ctx, W, H, d) {
-  const px = ctx.dpr || 1;
-  const x = (d.x + d.w / 2) * W, y = (d.y + d.h / 2) * H;
-  ctx.save();
-  ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = 2.5 * px; ctx.lineCap = 'round';
-  ctx.setLineDash([0.1, 7 * px]); ctx.lineDashOffset = -((performance.now() / 40) % (7 * px));
-  ctx.beginPath(); ctx.moveTo(W / 2, H / 2); ctx.lineTo(x, y); ctx.stroke();
-  ctx.setLineDash([]);
-  ctx.fillStyle = '#fff';
-  ctx.beginPath(); ctx.arc(x, y, 4 * px, 0, 2 * Math.PI); ctx.fill();
-  ctx.restore();
-}
-
-function dibujarMira(ctx, W, H) {
-  const d = ctx.dpr || 1;
-  ctx.save();
-  ctx.strokeStyle = '#fff'; ctx.lineWidth = 2 * d;
-  ctx.beginPath(); ctx.arc(W / 2, H / 2, 9 * d, 0, 2 * Math.PI); ctx.stroke();
-  ctx.restore();
 }
 
 // Esquina para cambiar el tamaño, en coordenadas de la vista. Si el cuadro se
@@ -1292,7 +1292,7 @@ function pintarEscena(ahora) {
   if (fase === 'escaneando') texto = ahora - fijar.desde < 350 ? 'Quedate quieto…' : 'Buscando tu foto…';
   else if (fase === 'ajustando') texto = 'Ajustá el tamaño con la esquina · se fija al soltar';
   else if (fase === 'fijando') texto = 'Encuadrando…';
-  else if (fase === 'fijado') { const f = consejoFijado(); texto = f.texto; listo = f.listo; inmediato = !f.apuntando; }
+  else if (fase === 'fijado') { const f = consejoFijado(); texto = f.texto; listo = f.listo; inmediato = !f.apuntando && !(f.guiando && !fijar.guia.desde); }
   else if (ahora < avisoToque.hasta) { texto = avisoToque.texto; inmediato = true; }
   else texto = detObjetos ? 'Apuntá y tocá ✦ Mejor foto' : 'Cargando la IA…';
   mostrarConsejo(texto, ahora, inmediato);
@@ -1329,13 +1329,14 @@ function pintarEscena(ahora) {
       const e = suave(Math.min(1, (ahora - fijar.presentaDesde) / PRESENTA_CIERRE));
       fijar.pintado = fijar.mostrado || fijar.objetivo;
       const d = aVista(vistaEntre(vista, limitarAlCampo(fijar.pintado), e));
-      dibujarFoco(cc, W, H, d, e > 0.6 ? nombre : '', e);
+      // El nombre va del lado de afuera: por el otro pasa la flecha.
+      dibujarFoco(cc, W, H, d, e > 0.6 ? nombre : '', e, !!f.guiando && d.y + d.h / 2 < 0.5);
+      if (f.guiando && e > 0.6) dibujarFlecha(cc, W, H, aVista(fijar.pintado), !!fijar.guia.desde);
     } else if (f.apuntando) {
       const d = aVista(fijar.objetivo);
       dibujarFoco(cc, W, H, d, nombre, 1);
-      dibujarCamino(cc, W, H, d);
-      dibujarMira(cc, W, H);
-      escena.sucio = true; // la línea punteada avanza
+      dibujarFlecha(cc, W, H, d);
+      escena.sucio = true;
     } else if (vistaMeta && !(animacion && animacion.foco)) { const d = aVista(vistaMeta); dibujarFoco(cc, W, H, d, '', fuerzaFoco(d.w)); }
   }
   dibujarNivel(cc, W, H, estado.nivel);

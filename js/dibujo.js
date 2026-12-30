@@ -186,7 +186,7 @@ export function dibujarHorizonte(ctx, W, H, y0, y1, derecho) {
 // La toma elegida, como un foco: lo de afuera se apaga y la toma queda viva,
 // con esquinas bien redondeadas, un resplandor suave alrededor (sin él, de noche casi
 // no se nota dónde termina) y el nombre debajo. Sin contorno. `fuerza` (0 a 1) es cuánto se apaga lo de afuera.
-export function dibujarFoco(ctx, W, H, c, etiqueta, fuerza = 1) {
+export function dibujarFoco(ctx, W, H, c, etiqueta, fuerza = 1, arriba = false) {
   const dpr = ctx.dpr || 1;
   const x = c.x * W, y = c.y * H, w = c.w * W, h = c.h * H;
   ctx.save();
@@ -214,12 +214,45 @@ export function dibujarFoco(ctx, W, H, c, etiqueta, fuerza = 1) {
     // Debajo de la toma; si no entra (ahí están los botones), arriba; si tampoco, adentro.
     const piso = H - 62 * dpr;
     let ty = y + h + m + alto / 2;
-    if (ty + alto / 2 > piso) ty = y - m - alto / 2;
+    if (arriba && y - m - alto > m) ty = y - m - alto / 2;
+    else if (ty + alto / 2 > piso) ty = y - m - alto / 2;
     if (ty - alto / 2 < m) ty = Math.min(y + h, piso) - m - alto / 2;
     ctx.fillStyle = 'rgba(0,0,0,0.5)';
     ctx.beginPath(); ctx.roundRect(tx - tw / 2 - 10 * dpr, ty - 14 * dpr, tw + 20 * dpr, 28 * dpr, 14 * dpr); ctx.fill();
     ctx.fillStyle = '#fff';
     ctx.fillText(texto, tx, ty);
+  }
+  ctx.restore();
+}
+
+// La guía para apuntar: un aro en el centro del visor (lo que mueve la persona)
+// y una flecha hasta el centro de la toma. Cuando el aro llega, se pone verde.
+export function dibujarFlecha(ctx, W, H, d, lista = false) {
+  const px = ctx.dpr || 1, r = 13 * px, x0 = W / 2, y0 = H / 2;
+  // Si el centro de la toma se va de la pantalla, la flecha llega hasta el borde.
+  const m = 30 * px;
+  const x1 = Math.min(W - m, Math.max(m, (d.x + d.w / 2) * W)), y1 = Math.min(H - m, Math.max(m, (d.y + d.h / 2) * H));
+  const largo = Math.hypot(x1 - x0, y1 - y0), ux = largo ? (x1 - x0) / largo : 0, uy = largo ? (y1 - y0) / largo : 0;
+  const trazo = (camino, ancho) => {
+    // Borde oscuro por debajo: se ve también sobre un cielo blanco.
+    ctx.strokeStyle = 'rgba(0,0,0,0.35)'; ctx.lineWidth = ancho + 3 * px; ctx.beginPath(); camino(); ctx.stroke();
+    ctx.strokeStyle = lista ? COLOR.listo : '#fff'; ctx.lineWidth = ancho; ctx.beginPath(); camino(); ctx.stroke();
+  };
+  ctx.save();
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  trazo(() => ctx.arc(x0, y0, r, 0, 2 * Math.PI), 2.5 * px);
+  if (lista) {
+    trazo(() => { ctx.moveTo(x0 - 5 * px, y0 + 0.5 * px); ctx.lineTo(x0 - 1.5 * px, y0 + 4 * px); ctx.lineTo(x0 + 5.5 * px, y0 - 4 * px); }, 2.5 * px);
+  } else {
+    const a = r + 6 * px, b = largo;
+    if (b - a > 9 * px) {
+      const punta = Math.min(12 * px, (b - a) * 0.6), X = x0 + ux * b, Y = y0 + uy * b;
+      const ala = (s) => [X - ux * punta - s * uy * punta, Y - uy * punta + s * ux * punta];
+      trazo(() => { ctx.moveTo(x0 + ux * a, y0 + uy * a); ctx.lineTo(X, Y); ctx.moveTo(...ala(1)); ctx.lineTo(X, Y); ctx.lineTo(...ala(-1)); }, 4 * px);
+    } else if (largo > 3 * px) {
+      // Ya casi: queda solo el punto al que hay que llegar.
+      ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(x1, y1, 4 * px, 0, 2 * Math.PI); ctx.fill();
+    }
   }
   ctx.restore();
 }

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
   rangoZoom, botonesZoom, escalarCaja, centrada, dentroDelCampo, opticoPara, recorteFoto, espejarRect,
   tamanoSalida, grises, parecido, elegirVersion, magnitudGiro, suavizar, umbralQuieto, ZOOMS_DIGITALES,
-  APUNTAR_MS, decidirApuntado, seguirSuave, cadaLectura, transformFoco, contenida,
+  APUNTAR_MS, decidirApuntado, guiaHacia, pasoGuia, GUIA, seguirSuave, cadaLectura, transformFoco, contenida,
 } from '../js/camara.js';
 
 const cerca = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) < eps, `${a} ≠ ${b}`);
@@ -192,4 +192,33 @@ test('transformFoco: el hueco del foco queda pegado a la toma durante todo el zo
   }
   assert.equal(contenida(toma, desde), true);
   assert.equal(contenida(desde, toma), false);
+});
+
+test('guía: dice hacia dónde mover el celular, con un lado o con los dos', () => {
+  const g = (x, y) => guiaHacia({ x: x - 0.25, y: y - 0.25, w: 0.5, h: 0.5 }, 390, 520);
+  assert.equal(g(0.8, 0.5).hacia, 'a la derecha');
+  assert.equal(g(0.2, 0.52).hacia, 'a la izquierda');
+  assert.equal(g(0.5, 0.2).hacia, 'hacia arriba');
+  assert.equal(g(0.3, 0.7).hacia, 'abajo y a la izquierda');
+  assert.ok(g(0.5, 0.5).falta < 1e-9);
+  assert.ok(Math.abs(g(0.7, 0.5).falta - 0.2) < 1e-9);
+});
+
+test('guía: se da por centrada al quedarse un momento; un temblor no la suelta; sin avance, no insiste', () => {
+  const g = {};
+  assert.equal(pasoGuia(g, 0.3, 0).fin, false);
+  assert.equal(pasoGuia(g, 0.04, 1000).fin, false); // recién llega
+  assert.equal(pasoGuia(g, 0.07, 1100).fin, false); // tiembla, sigue adentro
+  assert.equal(pasoGuia(g, 0.04, 1000 + GUIA.firme).centrada, true);
+  const paso = {};
+  pasoGuia(paso, 0.3, 0); pasoGuia(paso, 0.03, 100);
+  assert.equal(pasoGuia(paso, 0.2, 200).centrada, false); // pasó de largo
+  assert.equal(pasoGuia(paso, 0.2, 5000).fin, false);
+  const quieta = {};
+  pasoGuia(quieta, 0.3, 0);
+  assert.equal(pasoGuia(quieta, 0.3, GUIA.espera - 1).fin, false);
+  assert.deepEqual(pasoGuia(quieta, 0.3, GUIA.espera), { centrada: false, fin: true });
+  const lenta = {};
+  pasoGuia(lenta, 0.3, 0); pasoGuia(lenta, 0.2, GUIA.espera - 100); // va avanzando: se la espera
+  assert.equal(pasoGuia(lenta, 0.2, GUIA.espera + 10).fin, false);
 });

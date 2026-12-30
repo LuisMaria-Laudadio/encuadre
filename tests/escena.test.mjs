@@ -180,3 +180,17 @@ test('el protagonista manda sobre algo más chico que quedaría más prolijo', (
   const c = buscarEstilos({ sal, objetos, zoomMax: 2.88, afuera: 0 }).estilos.recomendado.caja;
   assert.ok(c.x <= grande.x + 0.03 && c.x + c.w >= grande.x + grande.w - 0.03, JSON.stringify(c));
 });
+
+test('una torre contra el cielo se encuadra con la punta', () => {
+  // Torre angosta y alta que se ensancha abajo, sobre el suelo.
+  const rects = [{ x: 0, y: 0.86, w: 1, h: 0.14, c: [70, 80, 60] }];
+  for (let i = 0; i < 14; i++) rects.push({ x: 0.5 - 0.02 - i * 0.011, y: 0.12 + i * 0.054, w: 0.04 + i * 0.022, h: 0.056, c: [60, 50, 45] });
+  const px = imagen({ rects }), sal = mapaSaliencia(px, W, H);
+  const n = sal.cielo.length, medio = sal.cielo[n >> 1], costado = sal.cielo[4];
+  assert.ok(Math.abs(medio - 0.12) < 0.05, `punta en ${medio}`);
+  assert.ok(costado > 0.7, `al costado hay cielo hasta ${costado}`);
+  const r = buscarEstilos({ sal, objetos: [], horizonte: detectarHorizonte(px, W, H), zoomMax: 2.88, afuera: 0 });
+  const c = r.estilos.recomendado.caja;
+  assert.ok(c.y <= 0.13, `cortó la punta: ${JSON.stringify(c)}`);
+  assert.ok(c.x < 0.45 && c.x + c.w > 0.55 && c.w <= 0.72 + 1e-6, JSON.stringify(c));
+});
