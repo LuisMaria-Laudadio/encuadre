@@ -497,6 +497,7 @@ function prepararObjetos(objetos, fig = null, interior = false) {
       if (o.cara) return true;
       if (VIVIENTES.has(o.categoria)) return o.score >= 0.35;
       if (o.score >= 0.7) return true; // de cerca llena la foto, y es el tema
+      if (LLENAN.has(o.categoria) && o.score >= 0.5) return true;
       if (o.score >= 0.55) return area(o) <= 0.4;
       return o.score >= 0.3 && area(o) <= 0.15 && !FONDOS.has(o.categoria) && fig && picoEn(fig, o) >= 0.35 * fig.pico;
     })
@@ -685,10 +686,16 @@ const esParte = (o, m, energia) => !!m && !o.vivo && o.score < 0.65 && m.llenado
 // Lo que suele verse chico en medio de un paisaje, y ahí el paisaje cuenta.
 const LEJANOS = new Set(['boat', 'airplane', 'kite', 'car', 'bus', 'truck', 'train', 'surfboard', 'skis', 'snowboard']);
 
+// Lo que de cerca suele llenar la foto y el detector no confunde con un fondo.
+const LLENAN = new Set(['car', 'truck', 'bus', 'train', 'motorcycle', 'bicycle', 'cup', 'bowl']);
+
 // Todo lo que la búsqueda necesita, calculado una vez por cuadro.
 // anchoCampo: ancho del campo en píxeles de la cámara (para saber cuánta
 // definición se pierde con el zoom); sin él se supone una cámara de celular.
 export function prepararDatos({ sal, objetos = [], horizonte = null, anchoCampo = 1500, zoomMax = 3 }) {
+  // Un reloj sin nada más de adentro es el de una torre: ni es un interior ni
+  // es el tema, es un pedazo del edificio.
+  if (!objetos.some((o) => o.score >= 0.3 && o.categoria !== 'clock' && INTERIOR.has(o.categoria))) objetos = objetos.filter((o) => o.categoria !== 'clock' || area(o) > 0.05);
   const fig = mapaFigura(sal);
   // Interior: algo de adentro con confianza, o dos cosas aunque sean dudosas
   // (una sola detección floja de "reloj" en un faro no alcanza).
@@ -1070,6 +1077,7 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
 export const FOCO_MAX = { objeto: 0.54, persona: 0.58, paisaje: 0.56 };
 // Una cara que llena la foto, o varias juntas: el foco se abre lo justo para no cortarlas.
 export const FOCO_CARAS = 0.72;
+export const FOCO_MIN = 0.5;
 export const FOCO_GRUPO = 0.8;
 export const FOCO_TORRE = 0.64; // una torre en un paisaje
 // Tamaño del foco según la distancia: algo lejos se ve chico y el foco se
@@ -1206,7 +1214,8 @@ export function buscar(datos, estilo, opciones = {}) {
   // Casi la foto entera, solo para no partir algo reconocido (una taza con su
   // asa, la torta y el café): lo que desborda igual (un caracol, un montón de
   // lentejas) queda mejor un poco cerrado.
-  const p = datos.objetos[0], hasta = (p.masa && !(datos.punta && datos.punta.torre)) || p.mancha ? 0.78 : 0.94;
+  const p = datos.objetos[0], definida = p.masa && !datos.interior && ((datos.punta && datos.punta.torre) || (Math.min(p.w, p.h) < 0.7 && p.h > 0.85));
+  const hasta = p.mancha && !definida ? 0.78 : 0.94;
   for (const lado of ABIERTOS) {
     if (lado < m.caja.w + 0.03 || lado > hasta) continue;
     const a = buscarCon(datos, estilo, { ...opciones, abierto: lado });
@@ -1225,6 +1234,8 @@ function buscarCon(datos, estilo, { zoomMax = 2, afuera = 0.25, abierto = 0 } = 
   if (quien && !quien.cara && (quien.y < 0.01 || quien.x < 0.01 || quien.x + quien.w > 0.99)) zoomMax = Math.min(zoomMax, Math.max(1 / FOCO_MAX.persona, estilo.zoomMin || 1));
   const lado = estilo.persona ? ladoPrimerPlano(datos, zoomMax) : abierto || (estilo === ESTILOS.recomendado ? ladoFoco(datos) : FOCO_MAX.persona);
   if (!lado) return null;
+  // Más cerrado que esto es un pedacito, no una foto.
+  if (estilo === ESTILOS.recomendado && datos.tipo !== 'persona') zoomMax = Math.min(zoomMax, 1 / FOCO_MIN);
   const zoomMin = Math.min(zoomMax, Math.max(estilo.zoomMin || 1, 1 / lado));
   // Persona u objeto: el tamaño sale de la distancia, con poco margen. Paisaje: elige la búsqueda.
   const cerrado = estilo.persona || (estilo === ESTILOS.recomendado && datos.tipo !== 'paisaje' && datos.objetos.length);
@@ -1374,9 +1385,12 @@ export function consejoEscena({ resultado, sugerido, vista, horizonte, nivel = n
   const cabeza = toca && toca.categoria === 'person' && toca.h > 0.35 && (toca.cara ? toca.cara.y <= 0.004 : toca.y <= 0.002);
   const costado = toca && izq !== der && toca.w < 0.5;
   const noEntra = resultado.objetos.length && !resultado.objetos[0].masa && e.extra !== 'textura' && Math.max(sugerido.partes.sujeto, actual.partes.sujeto) < 0.95;
+  // Un auto o una taza de borde a borde: la cámara no lo ve entero.
+  const deBordeABorde = toca && LLENAN.has(toca.categoria) && toca.x <= 0.012 && toca.x + toca.w >= 0.975;
   if (torcido) { texto = 'Enderezá el celular'; aviso = 'torcido'; }
   else if (cabeza) { texto = 'Apuntá un poco más arriba: la cabeza queda cortada'; aviso = 'cortado'; }
   else if (costado) { texto = `Mové el celular a la ${der ? 'derecha' : 'izquierda'}: el sujeto queda cortado`; aviso = 'cortado'; }
+  else if (deBordeABorde) { texto = 'Alejate un paso: no entra entero'; aviso = 'noEntra'; }
   else if (noEntra) { texto = 'Alejate un poco: el sujeto no entra entero'; aviso = 'noEntra'; }
   else if (brillo < 0.16) { texto = 'Hay muy poca luz: buscá más luz o apoyá el celular'; aviso = 'pocaLuz'; }
   else if (mostrar) {
@@ -1394,7 +1408,7 @@ export function consejoEscena({ resultado, sugerido, vista, horizonte, nivel = n
   } else texto = '¡Buen encuadre! Sacá la foto';
 
   return {
-    texto, aviso, listo: !mostrar && !torcido && !noEntra && aviso !== 'cortado', puntaje: actual.total, mostrarSugerencia: mostrar && !noEntra,
+    texto, aviso, listo: !mostrar && !torcido && !noEntra && !deBordeABorde && aviso !== 'cortado', puntaje: actual.total, mostrarSugerencia: mostrar && !noEntra,
     zoomSugerido: 1 / sugerido.caja.w, nombre, moverCamara: (sugerido.fuera || 0) > 0.01,
   };
 }

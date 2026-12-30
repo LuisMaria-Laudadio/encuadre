@@ -225,3 +225,28 @@ test('una ladera que sube hasta el borde no es una torre', () => {
   const n = 64, masa = { x: 0.05, y: 0.15, w: 0.85, h: 0.6 }, cielo = Float32Array.from({ length: n }, (_, i) => Math.min(0.5, 0.15 + i * 0.012));
   assert.equal(puntaDe(cielo, masa).torre, false);
 });
+
+test('un auto que llena la foto es el tema: va entero, y si toca los dos bordes pide alejarse', () => {
+  const ver = (o) => {
+    const sal = mapaSaliencia(imagen({ rects: [{ ...o, c: [40, 90, 190] }] }), W, H), objetos = [{ ...o, score: 0.62, categoria: 'car' }];
+    reforzarConObjetos(sal, objetos);
+    const vista = { x: 0, y: 0, w: 1, h: 1 }, r = buscarEstilos({ sal, objetos, horizonte: { y: 0.2, pendiente: 0, angulo: 0, fuerza: 1, cobertura: 0.5 }, vista, zoomMax: 2.88, afuera: 0 });
+    return { tipo: r.datos.tipo, c: r.estilos.recomendado.caja, k: consejoEscena({ resultado: r, sugerido: r.estilos.recomendado, vista, horizonte: null }) };
+  };
+  const o = { x: 0.08, y: 0.25, w: 0.8, h: 0.6 }, a = ver(o);
+  assert.equal(a.tipo, 'objeto');
+  assert.ok(a.c.x <= o.x + 0.02 && a.c.x + a.c.w >= o.x + o.w - 0.02, JSON.stringify(a.c));
+  assert.notEqual(a.k.aviso, 'noEntra');
+  assert.match(ver({ x: 0, y: 0.2, w: 1, h: 0.65 }).k.texto, /Alejate/);
+});
+
+test('el reloj de una torre no es el tema ni convierte la foto en un interior', () => {
+  const torre = { x: 0.4, y: 0.15, w: 0.2, h: 0.7 }, reloj = { x: 0.46, y: 0.3, w: 0.08, h: 0.06 };
+  const sal = mapaSaliencia(imagen({ rects: [{ ...torre, c: [150, 60, 40] }, { ...reloj, c: [240, 240, 230] }] }), W, H);
+  const objetos = [{ ...reloj, score: 0.73, categoria: 'clock' }];
+  reforzarConObjetos(sal, objetos);
+  const r = buscarEstilos({ sal, objetos, zoomMax: 2.88, afuera: 0 });
+  assert.equal(r.datos.interior, false);
+  assert.ok(r.objetos.every((o) => o.categoria !== 'clock'));
+  assert.ok(r.estilos.recomendado.caja.w >= 0.5 - 1e-6 && r.estilos.recomendado.caja.y <= torre.y + 0.01, JSON.stringify(r.estilos.recomendado.caja));
+});

@@ -1,3 +1,4 @@
+import { FOCO_MIN } from '../js/escena.js';
 // Tests de la elección del sujeto: manchas centro-entorno, detecciones dudosas,
 // fondos y bordes, zoom en interiores y paisajes, y el mosaico del detector.
 import { test } from 'node:test';
@@ -198,7 +199,8 @@ test('objeto: con sujeto confiable el cuadro cierra (lado mayor cerca de la mita
   assert.equal(r.tipo, 'objeto');
   assert.ok(r.consejo.mostrarSugerencia);
   const lado = Math.max(O.w, O.h) / r.sugerido.caja.w;
-  assert.ok(lado >= 0.4 && lado <= 0.7, `el florero ocupa ${(lado * 100).toFixed(0)} % del cuadro`);
+  // Con algo tan chico manda el zoom máximo que todavía da una foto (la mitad del campo).
+  assert.ok(Math.abs(r.sugerido.caja.w - FOCO_MIN) < 0.01 && lado <= 0.7, `el florero ocupa ${(lado * 100).toFixed(0)} % del cuadro`);
 });
 
 test('tipo de escena: de cerca, la persona es persona y el objeto es objeto aunque parezca haber horizonte', () => {
