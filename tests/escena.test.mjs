@@ -194,3 +194,14 @@ test('una torre contra el cielo se encuadra con la punta', () => {
   assert.ok(c.y <= 0.13, `cortó la punta: ${JSON.stringify(c)}`);
   assert.ok(c.x < 0.45 && c.x + c.w > 0.55 && c.w <= 0.72 + 1e-6, JSON.stringify(c));
 });
+
+test('algo grande y cercano se abre y queda al medio; algo chico sigue con el cuadro chico', () => {
+  const ver = (o) => {
+    const px = imagen({ rects: [{ ...o, c: [200, 40, 40] }] });
+    return buscarEstilos({ sal: mapaSaliencia(px, W, H), objetos: [], horizonte: null, zoomMax: 2.88, afuera: 0 }).estilos.recomendado.caja;
+  };
+  const g = ver({ x: 0.08, y: 0.1, w: 0.84, h: 0.8 });
+  assert.ok(g.w >= 0.6 && g.w <= 0.72 + 1e-6, `grande: ${JSON.stringify(g)}`);
+  assert.ok(Math.abs(g.x + g.w / 2 - 0.5) < 0.09 && Math.abs(g.y + g.h / 2 - 0.5) < 0.12, `corrido: ${JSON.stringify(g)}`);
+  assert.ok(ver({ x: 0.4, y: 0.4, w: 0.25, h: 0.25 }).w <= 0.54 + 1e-6);
+});

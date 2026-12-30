@@ -641,6 +641,7 @@ const PUNTOS_OBJETO = [[1 / 3, 1 / 3, 1], [2 / 3, 1 / 3, 1], [1 / 3, 2 / 3, 1], 
 const PUNTOS_PERSONA = [[0.5, 1 / 3, 1], [1 / 3, 1 / 3, 0.97], [2 / 3, 1 / 3, 0.97]];
 const PUNTOS_VIVO = [[1 / 3, 1 / 3, 1], [2 / 3, 1 / 3, 1], [0.5, 1 / 3, 0.97], [0.5, 0.45, 0.85]];
 const PUNTOS_TERCIOS = [[1 / 3, 1 / 3, 1], [2 / 3, 1 / 3, 1], [1 / 3, 2 / 3, 1], [2 / 3, 2 / 3, 1]];
+const PUNTOS_LLENO = [[0.5, 0.5, 1]];
 const PUNTOS_CENTRO = [[0.5, 0.5, 1], [0.5, 1 / 3, 0.95], [0.5, 2 / 3, 0.9]];
 
 const CAMPO = { x: 0, y: 0, w: 1, h: 1 };
@@ -917,8 +918,13 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
   }
 
   // Ubicación del punto fuerte (cara o centro) en un punto fuerte del estilo.
-  const u = (grupo.punto[0] - c.x) / c.w, v = (grupo.punto[1] - c.y) / c.h;
-  const puntos = estilo.puntos || (datos.tipo === 'persona' ? PUNTOS_PERSONA : grupo.vivo ? PUNTOS_VIVO : PUNTOS_OBJETO);
+  // Algo que desborda el cuadro (una flor de cerca) va al medio: corrido a un
+  // tercio parece un error y no una elección.
+  const desborda = estilo === ESTILOS.recomendado && tipo === 'objeto' && principal && principal.masa && Math.max(principal.w, principal.h) > 1.05 * c.w;
+  // (su punto: entre lo que más llama la atención y el centro de la cosa).
+  const punto = desborda ? [(grupo.punto[0] + principal.x + principal.w / 2) / 2, (grupo.punto[1] + principal.y + principal.h / 2) / 2] : grupo.punto;
+  const u = (punto[0] - c.x) / c.w, v = (punto[1] - c.y) / c.h;
+  const puntos = desborda ? PUNTOS_LLENO : estilo.puntos || (datos.tipo === 'persona' ? PUNTOS_PERSONA : grupo.vivo ? PUNTOS_VIVO : PUNTOS_OBJETO);
   if (u < 0 || u > 1 || v < 0 || v > 1) partes.ubicacion = 0;
   else {
     let m = 0;
@@ -1104,7 +1110,24 @@ function cabezasDe(datos) {
   return caja;
 }
 
-export function buscar(datos, estilo, { zoomMax = 2, afuera = 0.25 } = {}) {
+// Si ni el mejor cuadro chico es bueno (algo grande y cercano, que ahí sale
+// partido), se prueba uno más abierto, y se elige solo si mejora de verdad.
+const FLOJO = 62;
+export function buscar(datos, estilo, opciones = {}) {
+  const m = buscarCon(datos, estilo, opciones);
+  if (estilo !== ESTILOS.recomendado || datos.tipo === 'persona' || !m || m.total >= FLOJO || !datos.objetos.length) return m;
+  let mejor = m;
+  // En un paisaje cuesta más abrirse: el foco tiene que seguir siendo una elección.
+  for (const [lado, pide] of datos.tipo === 'paisaje' ? [[FOCO_TORRE, 8], [FOCO_CARAS, 10]] : [[0.62, 6], [FOCO_CARAS, 6]]) {
+    if (lado < m.caja.w + 0.03) continue;
+    const a = buscarCon(datos, estilo, { ...opciones, abierto: lado });
+    if (a && a.total >= mejor.total + pide) mejor = a;
+    if (mejor !== m && datos.tipo === 'paisaje') break; // con lo mínimo que lo arregla, alcanza
+  }
+  return mejor;
+}
+
+function buscarCon(datos, estilo, { zoomMax = 2, afuera = 0.25, abierto = 0 } = {}) {
   // Paisaje (horizonte y nada de adentro): zoom moderado, hasta ×2; el
   // paisaje es parte de la foto. Detalle se acerca igual, es su gracia.
   if (datos.horizonte && !datos.interior && estilo.extra !== 'textura') zoomMax = Math.min(zoomMax, ZOOM_PAISAJE);
@@ -1112,16 +1135,16 @@ export function buscar(datos, estilo, { zoomMax = 2, afuera = 0.25 } = {}) {
   // la recorta más todavía; a lo sumo un toque.
   const quien = datos.tipo === 'persona' && datos.objetos[0];
   if (quien && !quien.cara && (quien.y < 0.01 || quien.x < 0.01 || quien.x + quien.w > 0.99)) zoomMax = Math.min(zoomMax, Math.max(1 / FOCO_MAX.persona, estilo.zoomMin || 1));
-  const lado = estilo.persona ? ladoPrimerPlano(datos, zoomMax) : estilo === ESTILOS.recomendado ? ladoFoco(datos) : FOCO_MAX.persona;
+  const lado = estilo.persona ? ladoPrimerPlano(datos, zoomMax) : abierto || (estilo === ESTILOS.recomendado ? ladoFoco(datos) : FOCO_MAX.persona);
   if (!lado) return null;
   const zoomMin = Math.min(zoomMax, Math.max(estilo.zoomMin || 1, 1 / lado));
   // Persona u objeto: el tamaño sale de la distancia, con poco margen. Paisaje: elige la búsqueda.
   const cerrado = estilo.persona || (estilo === ESTILOS.recomendado && datos.tipo !== 'paisaje' && datos.objetos.length);
-  const zooms = cerrado ? (datos.tipo === 'persona' ? [1] : [1, 1.12, 1.25]).map((k) => zoomMin * k).filter((z) => z <= zoomMax + 1e-6)
+  const zooms = abierto ? [zoomMin] : cerrado ? (datos.tipo === 'persona' ? [1] : [1, 1.12, 1.25]).map((k) => zoomMin * k).filter((z) => z <= zoomMax + 1e-6)
     : [zoomMin, ...ZOOMS.filter((z) => z > zoomMin + 0.04 && z <= zoomMax + 1e-6)];
   // El zoom máximo de este equipo (p. ej. ×2,16) también se prueba: para un
   // sujeto chico es el que más lo acerca.
-  if (datos.tipo !== 'persona' && zooms.length && zoomMax - zooms[zooms.length - 1] > 0.05 && zoomMax <= ZOOMS[ZOOMS.length - 1]) zooms.push(zoomMax);
+  if (!abierto && datos.tipo !== 'persona' && zooms.length && zoomMax - zooms[zooms.length - 1] > 0.05 && zoomMax <= ZOOMS[ZOOMS.length - 1]) zooms.push(zoomMax);
   if (!zooms.length) return null;
   const mejores = [];
   const probar = (c) => {
