@@ -1,5 +1,5 @@
-// La flecha para apuntar, con una cámara simulada que se puede mover: alguien
-// que solo obedece a la flecha termina con la toma que eligió la app.
+// La guía para apuntar, con una cámara simulada que se puede mover: el cuadro
+// queda quieto y quien lleva el punto al círculo termina con la toma elegida.
 'use strict';
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -33,16 +33,34 @@ after(async () => { if (browser) await browser.close(); if (srv) await srv.cerra
 // Dónde cae `c` (coordenadas del campo) en el mundo.
 const enMundo = (c) => page.evaluate((k) => { const o = k || window.encuadre.vista; return { x: cam.x + o.x * cam.w, y: cam.y + o.y * cam.h, w: o.w * cam.w }; }, c);
 
-test('siguiendo la flecha se llega a la toma elegida, y recién ahí se acerca', async () => {
+// La esquina de arriba a la izquierda del cuadro, leída del lienzo.
+const esquina = () => page.evaluate(() => {
+  const c = document.getElementById('lienzoCapa'), g = c.getContext('2d'), w = window.encuadre.fijar.objetivo.w;
+  const x = Math.round((0.5 - w / 2) * c.width), y = Math.round((0.5 - w / 2) * c.height), l = Math.round(c.width * 0.04);
+  const d = g.getImageData(Math.max(0, x - 4), Math.max(0, y + 2), 9, l * 2).data;
+  let n = 0, s = 0;
+  for (let i = 0; i < d.length; i += 4) if (d[i] > 240 && d[i + 1] > 240 && d[i + 2] > 240 && d[i + 3] > 240) { n++; s += i / 4; }
+  return { n, s };
+});
+
+test('el cuadro no se mueve y espera; llevando el punto al círculo se llega a la toma', async () => {
   await page.click('#botonEscanear');
   await page.waitForFunction(() => window.encuadre.fijar.fase === 'fijado', null, { timeout: 15000 });
   const { objetivo, guia } = await page.evaluate(() => ({ objetivo: { ...window.encuadre.fijar.objetivo }, guia: !!window.encuadre.fijar.guia }));
   assert.ok(guia, `hacía falta una toma a un costado: ${JSON.stringify(objetivo)}`);
   const meta = await enMundo(objetivo);
-  await page.waitForFunction(() => /^Mové el celular (hacia|a la|arriba|abajo)/.test(document.getElementById('textoConsejo').textContent), null, { timeout: 3000 });
-  // Sin mover el celular no hay zoom todavía (antes entraba solo a los 2 s).
-  await page.waitForTimeout(2300);
-  assert.equal(await page.evaluate(() => window.encuadre.fijar.entrado), false);
+  await page.waitForFunction(() => /llevá el punto al círculo/.test(document.getElementById('textoConsejo').textContent), null, { timeout: 3000 });
+  // Sin mover el celular no pasa nada, por más que tarde (antes entraba solo a los 9 s).
+  await page.waitForTimeout(10500);
+  assert.deepEqual(await page.evaluate(() => [window.encuadre.fijar.entrado, window.encuadre.vista.w]), [false, 1]);
+  const quieto = await esquina(), punto = await page.evaluate(() => window.encuadre.fijar.mostrado.x);
+  assert.ok(quieto.n > 40, `no se ve el cuadro: ${JSON.stringify(quieto)}`);
+  await page.evaluate(() => { cam.x += 0.02; });
+  await page.waitForTimeout(700);
+  assert.ok(Math.abs((await page.evaluate(() => window.encuadre.fijar.mostrado.x)) - punto) > 0.02, 'el punto tenía que seguir la escena');
+  assert.deepEqual(await esquina(), quieto, 'el cuadro se movió con el celular');
+  // Nada tapa ni oscurece la imagen: lejos del cuadro y del punto, la capa es transparente.
+  assert.equal(await page.evaluate(() => { const c = document.getElementById('lienzoCapa'), d = c.getContext('2d').getImageData(0, 0, c.width, Math.round(c.height * 0.04)).data; let m = 0; for (let i = 3; i < d.length; i += 4) m = Math.max(m, d[i] && d[i - 1] < 200 ? d[i] : 0); return m; }), 0);
   await page.evaluate(() => {
     const t = setInterval(() => {
       const { fijar } = window.encuadre, m = fijar.mostrado;

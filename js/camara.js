@@ -168,7 +168,7 @@ export function decidirApuntado(c, ms) {
 
 // Guía para centrar la toma: de la mira (el centro del visor) al centro del
 // cuadro `d` (0..1 de la pantalla). `falta`: distancia en partes del ancho.
-export const GUIA = { minima: 0.07, centro: 0.05, suelta: 0.08, firme: 260, espera: 9000, avance: 5000 };
+export const GUIA = { minima: 0.05, centro: 0.04, suelta: 0.07, firme: 350 };
 export function guiaHacia(d, ancho, alto) {
   const dx = (d.x + d.w / 2 - 0.5) * ancho, dy = (d.y + d.h / 2 - 0.5) * alto, largo = Math.hypot(dx, dy);
   const partes = [];
@@ -179,16 +179,13 @@ export function guiaHacia(d, ancho, alto) {
   return { dx, dy, falta: largo / ancho, hacia };
 }
 
-// Un paso de la guía: se da por centrada recién cuando la mira se queda un
-// momento sobre el centro (y no se suelta por un temblor). Si no hay avance por
-// un rato, no se insiste más. Devuelve { fin, centrada }.
+// Un paso de la guía: devuelve true recién cuando el punto se queda un momento en
+// el centro (y no lo suelta por un temblor). No hay apuro ni vencimiento: hasta
+// que la persona no apunta, no pasa nada.
 export function pasoGuia(g, falta, ahora) {
-  if (g.vence === undefined) { g.vence = ahora + GUIA.espera; g.menor = falta; g.desde = 0; }
-  if (falta < g.menor - 0.02) { g.menor = falta; g.vence = Math.max(g.vence, ahora + GUIA.avance); }
   if (falta > (g.desde ? GUIA.suelta : GUIA.centro)) g.desde = 0;
   else if (!g.desde) g.desde = ahora;
-  const centrada = !!g.desde && ahora - g.desde >= GUIA.firme;
-  return { centrada, fin: centrada || (!g.desde && ahora >= g.vence) };
+  return !!g.desde && ahora - g.desde >= GUIA.firme;
 }
 
 // El cuadro que se muestra: va hacia el objetivo de a poco en cada cuadro de
@@ -203,16 +200,3 @@ export function seguirSuave(antes, objetivo, ahora, epoca, tau = 60) {
 // Cada cuánto leer un cuadro de la cámara: leerlo frena el hilo de la interfaz,
 // así que en un teléfono donde cuesta se lee menos seguido (hasta un 10 % del tiempo).
 export const cadaLectura = (costo, minimo) => Math.min(250, Math.max(minimo, (costo || 0) * 10));
-
-// ¿`a` está adentro de `b`?
-export const contenida = (a, b, e = 1e-3) => a.x >= b.x - e && a.y >= b.y - e && a.x + a.w <= b.x + b.w + e && a.y + a.h <= b.y + b.h + e;
-
-// Transformación CSS (origen 0 0) para que una capa dibujada con la vista
-// `desde` acompañe al video cuando la vista pasa a ser `v`.
-export function transformFoco(desde, v, ancho, alto, espejo = false) {
-  const sx = desde.w / v.w, sy = desde.h / v.h;
-  let x = (desde.x - v.x) / v.w;
-  if (espejo) x = 1 - sx - x;
-  const y = (desde.y - v.y) / v.h;
-  return `translate3d(${(x * ancho).toFixed(2)}px,${(y * alto).toFixed(2)}px,0) scale(${sx.toFixed(5)},${sy.toFixed(5)})`;
-}

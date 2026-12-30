@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
   rangoZoom, botonesZoom, escalarCaja, centrada, dentroDelCampo, opticoPara, recorteFoto, espejarRect,
   tamanoSalida, grises, parecido, elegirVersion, magnitudGiro, suavizar, umbralQuieto, ZOOMS_DIGITALES,
-  APUNTAR_MS, decidirApuntado, guiaHacia, pasoGuia, GUIA, seguirSuave, cadaLectura, transformFoco, contenida,
+  APUNTAR_MS, decidirApuntado, guiaHacia, pasoGuia, GUIA, seguirSuave, cadaLectura,
 } from '../js/camara.js';
 
 const cerca = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) < eps, `${a} ≠ ${b}`);
@@ -178,22 +178,6 @@ test('cadaLectura: donde leer la cámara cuesta, se lee menos seguido', () => {
   assert.equal(cadaLectura(80, 90), 250);
 });
 
-test('transformFoco: el hueco del foco queda pegado a la toma durante todo el zoom', () => {
-  const desde = { x: 0, y: 0, w: 1, h: 1 }, toma = { x: 0.3, y: 0.4, w: 0.4, h: 0.4 }, W = 390, H = 520;
-  const leer = (t) => t.match(/-?[\d.]+(?=px|,|\))/g).map(Number);
-  // Un punto de la escena, como lo pone el video y como lo pone la capa.
-  for (const espejo of [false, true]) for (const v of [desde, { x: 0.15, y: 0.2, w: 0.7, h: 0.7 }, toma]) {
-    const en = (px, u) => { const s = (px - u.x) / u.w; return espejo ? 1 - s : s; };
-    const [tx, ty, , sx, sy] = leer(transformFoco(desde, v, W, H, espejo).replace(',0)', ',0px)'));
-    for (const [px, py] of [[0.3, 0.4], [0.7, 0.8]]) {
-      cerca(en(px, desde) * W * sx + tx, en(px, v) * W, 0.05);
-      cerca(((py - desde.y) / desde.h) * H * sy + ty, ((py - v.y) / v.h) * H, 0.05);
-    }
-  }
-  assert.equal(contenida(toma, desde), true);
-  assert.equal(contenida(desde, toma), false);
-});
-
 test('guía: dice hacia dónde mover el celular, con un lado o con los dos', () => {
   const g = (x, y) => guiaHacia({ x: x - 0.25, y: y - 0.25, w: 0.5, h: 0.5 }, 390, 520);
   assert.equal(g(0.8, 0.5).hacia, 'a la derecha');
@@ -204,21 +188,16 @@ test('guía: dice hacia dónde mover el celular, con un lado o con los dos', () 
   assert.ok(Math.abs(g(0.7, 0.5).falta - 0.2) < 1e-9);
 });
 
-test('guía: se da por centrada al quedarse un momento; un temblor no la suelta; sin avance, no insiste', () => {
+test('guía: termina solo cuando el punto se queda en el centro; un temblor no la suelta y nunca vence', () => {
   const g = {};
-  assert.equal(pasoGuia(g, 0.3, 0).fin, false);
-  assert.equal(pasoGuia(g, 0.04, 1000).fin, false); // recién llega
-  assert.equal(pasoGuia(g, 0.07, 1100).fin, false); // tiembla, sigue adentro
-  assert.equal(pasoGuia(g, 0.04, 1000 + GUIA.firme).centrada, true);
+  assert.equal(pasoGuia(g, 0.3, 0), false);
+  assert.equal(pasoGuia(g, 0.04, 1000), false); // recién llega
+  assert.equal(pasoGuia(g, 0.07, 1100), false); // tiembla, sigue adentro
+  assert.equal(pasoGuia(g, 0.04, 1000 + GUIA.firme), true);
   const paso = {};
   pasoGuia(paso, 0.3, 0); pasoGuia(paso, 0.03, 100);
-  assert.equal(pasoGuia(paso, 0.2, 200).centrada, false); // pasó de largo
-  assert.equal(pasoGuia(paso, 0.2, 5000).fin, false);
+  assert.equal(pasoGuia(paso, 0.2, 200), false); // pasó de largo
+  assert.equal(pasoGuia(paso, 0.2, 5000), false);
   const quieta = {};
-  pasoGuia(quieta, 0.3, 0);
-  assert.equal(pasoGuia(quieta, 0.3, GUIA.espera - 1).fin, false);
-  assert.deepEqual(pasoGuia(quieta, 0.3, GUIA.espera), { centrada: false, fin: true });
-  const lenta = {};
-  pasoGuia(lenta, 0.3, 0); pasoGuia(lenta, 0.2, GUIA.espera - 100); // va avanzando: se la espera
-  assert.equal(pasoGuia(lenta, 0.2, GUIA.espera + 10).fin, false);
+  for (const t of [0, 9000, 60000, 600000]) assert.equal(pasoGuia(quieta, 0.3, t), false); // se espera a la persona
 });

@@ -57,29 +57,12 @@ async function pellizco(desde, hasta, pasos = 8) {
 }
 const esperarZoom = (z) => page.waitForFunction((q) => Math.abs(1 / window.encuadre.vista.w - q) < 0.02, z, { timeout: 5000 });
 
-test('el filtro sugerido espera a que termine la presentación, y se prueba y se quita con un toque', async () => {
+test('la foto propuesta no pone ni ofrece filtros encima, y el visor no se corre', async () => {
   await abrirFoto(rec.atardecer);
   const arriba = await page.evaluate(() => document.getElementById('cuadro').getBoundingClientRect().top);
-  // Se anota en cada cuadro si algo se superpone con la presentación.
-  await page.evaluate(() => {
-    window.encimado = 0; window.presentado = 0;
-    const paso = () => {
-      const f = window.encuadre.fijar;
-      if (f.fase === 'fijado' && !f.entrado) { window.presentado++; if (!document.getElementById('chipFiltro').hidden || !document.getElementById('tipPose').hidden) window.encimado++; }
-      if (!f.entrado) requestAnimationFrame(paso);
-    };
-    window.encuadre.fijar.entrado = false; paso();
-  });
   await buscar();
   await adentro();
-  await page.waitForSelector('#chipFiltro:not([hidden])', { timeout: 3000 });
-  assert.ok(await page.evaluate(() => window.presentado) > 5, 'no se vio la presentación');
-  assert.equal(await page.evaluate(() => window.encimado), 0, 'el filtro tapó la presentación');
-  assert.match(await page.textContent('#chipFiltro'), /Probar/);
-  await page.tap('#chipFiltro');
-  assert.notEqual(await page.evaluate(() => window.encuadre.estado.presetId), 'natural');
-  await page.waitForFunction(() => /Quitar/.test(document.getElementById('chipFiltro').textContent));
-  await page.tap('#chipFiltro');
+  assert.equal(await page.locator('#chipFiltro').count(), 0);
   assert.equal(await page.evaluate(() => window.encuadre.estado.presetId), 'natural');
   // Un consejo de dos renglones no corre el visor.
   assert.equal(await page.evaluate(() => document.getElementById('cuadro').getBoundingClientRect().top), arriba, 'el visor se movió');
@@ -123,11 +106,10 @@ test('✕ y ✦ otra vez en la misma escena: no repite la primera', async () => 
   assert.deepEqual(errores, []);
 });
 
-test('sin sujeto: ofrece buscar de nuevo, sin "Otra" ni filtro', async () => {
+test('sin sujeto: ofrece buscar de nuevo, sin "Otra"', async () => {
   await abrirFoto(rec.borde_apaisado);
   await buscar();
   await page.waitForSelector('#botonOtra.de-nuevo:not([hidden])');
-  assert.equal(await page.isVisible('#chipFiltro'), false);
   await page.tap('#botonOtra');
   await page.waitForFunction(() => window.encuadre.fijar.fase === 'escaneando', null, { timeout: 2000 });
   await page.waitForFunction(() => window.encuadre.fijar.fase === 'fijado', null, { timeout: 15000 });

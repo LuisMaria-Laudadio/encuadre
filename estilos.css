@@ -20,8 +20,8 @@ disparador al alcance del pulgar.
 .solo-lector { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* Los botones se ven del tamaño de iOS pero se tocan en 44 px: `--mas` es
    cuánto le falta a cada lado (vertical, horizontal). */
-.icono, .chevron, .capsula, .zooms button, .otra, .chip-filtro, .chip, .modos button, .visor-pestanas button, .texto, .boton-terciario, .visor-tira button { position: relative; }
-.icono::before, .chevron::before, .capsula::before, .zooms button::before, .otra::before, .chip-filtro::before, .chip::before, .modos button::before, .visor-pestanas button::before, .texto::before, .boton-terciario::before, .visor-tira button::before { content: ""; position: absolute; inset: var(--mas, 0px); }
+.icono, .chevron, .capsula, .zooms button, .otra, .chip, .modos button, .visor-pestanas button, .texto, .boton-terciario, .visor-tira button { position: relative; }
+.icono::before, .chevron::before, .capsula::before, .zooms button::before, .otra::before, .chip::before, .modos button::before, .visor-pestanas button::before, .texto::before, .boton-terciario::before, .visor-tira button::before { content: ""; position: absolute; inset: var(--mas, 0px); }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); }
 body { font: 15px/1.35 var(--fuente); overflow: hidden; overscroll-behavior: none; -webkit-font-smoothing: antialiased; -webkit-user-select: none; user-select: none; }
 button, label.boton-secundario { font: inherit; color: inherit; cursor: pointer; }
@@ -48,7 +48,6 @@ button:focus-visible, label:focus-within { outline: 2px solid var(--guia); outli
 .icono[aria-pressed="true"] { color: var(--guia); }
 .chevron { --mas: -7px; width: 44px; height: 32px; border: 0; border-radius: 16px; background: none; display: grid; place-items: center; color: var(--ink); transition: transform .2s; }
 .chevron[aria-expanded="true"] { transform: rotate(180deg); color: var(--guia); }
-.chevron.aviso::after { content: ""; position: absolute; top: 4px; right: 8px; width: 6px; height: 6px; border-radius: 50%; background: var(--guia); }
 .barra-der { justify-self: end; display: flex; gap: 6px; }
 .capsula { --mas: -9px -5px; border: 0; background: rgba(255,255,255,.14); border-radius: 999px; min-height: 28px; min-width: 40px; padding: 0 10px; font-size: 12px; font-weight: 600; letter-spacing: .02em; white-space: nowrap; color: var(--ink); }
 .capsula[aria-pressed="true"] { background: var(--guia); color: #000; }
@@ -99,10 +98,6 @@ button:focus-visible, label:focus-within { outline: 2px solid var(--guia); outli
 .otra u { width: 3.5px; height: 3.5px; border-radius: 50%; background: rgba(255,255,255,.4); }
 .otra u.actual { background: var(--guia); }
 .otra.de-nuevo { left: 50%; bottom: 58px; transform: translateX(-50%); padding: 0 18px; background: rgba(28,28,30,.82); color: var(--guia); font-size: 14px; }
-.chip-filtro { --mas: -6px 0px; position: absolute; left: 50%; bottom: 64px; transform: translateX(-50%); height: 34px; padding: 0 13px; border: 0; border-radius: 17px;
-  background: rgba(20,20,22,.72); color: var(--ink); font-size: 13px; font-weight: 500; white-space: nowrap; animation: aparecer .25s ease-out; }
-.chip-filtro b { margin-left: 5px; color: var(--guia); font-weight: 600; }
-@keyframes aparecer { from { opacity: 0; } }
 /* Donde se tocó para enfocar (solo si el navegador deja manejar el foco). */
 .enfoque { position: absolute; width: 74px; height: 74px; margin: -37px 0 0 -37px; border: 1.5px solid var(--guia); border-radius: 3px; pointer-events: none; opacity: 0; }
 .enfoque.on { animation: enfoque 1.3s ease-out; }
@@ -165,7 +160,7 @@ button:focus-visible, label:focus-within { outline: 2px solid var(--guia); outli
 .mejorar.activo .cruz { opacity: 1; transform: none; }
 @keyframes brillo { from { transform: scale(1); opacity: 1; } to { transform: scale(.78) rotate(12deg); opacity: .55; } }
 /* Lo de Escena no queda colgado en Personas. */
-.camara:not([data-modo="escena"]) :is(.otra, .pildora, .chip-filtro) { display: none; }
+.camara:not([data-modo="escena"]) :is(.otra, .pildora) { display: none; }
 
 /* ---------- Visor de fotos (como editar en Fotos) ---------- */
 .visor { border: 0; padding: calc(4px + var(--sa-t)) 0 calc(10px + var(--sa-b)); margin: 0; width: 100%; max-width: none; height: 100%; max-height: none; background: #000; color: var(--ink); }

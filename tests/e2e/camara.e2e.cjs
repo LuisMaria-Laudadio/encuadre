@@ -41,6 +41,16 @@ test('✦ está al lado del disparador y no se puede girar la cámara', async ()
   assert.equal(await page.locator('#botonGirar, [aria-label*="ambiar de cámara"]').count(), 0);
 });
 
+test('un filtro elegido otro día no queda puesto: la cámara abre natural', async () => {
+  const otra = await page.context().newPage();
+  await otra.addInitScript(() => localStorage.setItem('encuadre.prefs.v3', JSON.stringify({ presetId: 'bn', estilo: 'recomendado' })));
+  await otra.goto(page.url());
+  await otra.waitForFunction(() => window.encuadre);
+  assert.equal(await otra.evaluate(() => window.encuadre.estado.presetId), 'natural');
+  assert.match(await otra.evaluate(() => getComputedStyle(document.getElementById('vineta')).backgroundImage), /none/);
+  await otra.close();
+});
+
 test('✦ fija la mejor foto y la sigue; ✕ la suelta', async () => {
   await page.click('#botonEscanear');
   await page.waitForFunction(() => window.encuadre.fijar.fase !== 'libre', null, { timeout: 2000 });

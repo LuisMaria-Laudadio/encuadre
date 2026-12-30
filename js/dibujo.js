@@ -21,20 +21,14 @@ export function dibujarGrilla(ctx, W, H) {
   ctx.restore();
 }
 
-// Dónde va la persona (modo Personas): como el foco de Escena, más suave y sin líneas.
+// Dónde va la persona (modo Personas): las mismas esquinas que en Escena.
 export function dibujarCaja(ctx, W, H, caja, color, progreso = 0) {
   const x = caja.x * W, y = caja.y * H, w = caja.w * W, h = caja.h * H, dpr = ctx.dpr || 1;
-  ctx.save();
-  ctx.fillStyle = 'rgba(0,0,0,0.38)';
-  ctx.beginPath();
-  ctx.rect(0, 0, W, H);
-  ctx.roundRect(x, y, w, h, Math.min(18 * dpr, w / 4));
-  ctx.fill('evenodd');
+  dibujarMarco(ctx, W, H, caja, color === COLOR.listo);
   if (progreso > 0) { // barra que se llena antes del disparo automático
     ctx.fillStyle = color;
     ctx.fillRect(x, y + h + 6 * dpr, w * Math.min(1, progreso), 3 * dpr);
   }
-  ctx.restore();
 }
 
 const TORSO = ['hombroI', 'hombroD', 'cinturaD', 'caderaD', 'caderaI', 'cinturaI'];
@@ -183,84 +177,38 @@ export function dibujarHorizonte(ctx, W, H, y0, y1, derecho) {
   ctx.restore();
 }
 
-// La toma elegida, como un foco: lo de afuera se apaga y la toma queda viva,
-// con esquinas bien redondeadas, un resplandor suave alrededor (sin él, de noche casi
-// no se nota dónde termina) y el nombre debajo. Sin contorno. `fuerza` (0 a 1) es cuánto se apaga lo de afuera.
-export function dibujarFoco(ctx, W, H, c, etiqueta, fuerza = 1, arriba = false) {
-  const dpr = ctx.dpr || 1;
-  const x = c.x * W, y = c.y * H, w = c.w * W, h = c.h * H;
+// La toma elegida: cuatro esquinas redondeadas, sin tapar ni oscurecer nada.
+// Se ponen verdes cuando está.
+export function dibujarMarco(ctx, W, H, c, listo = false) {
+  const px = ctx.dpr || 1, borde = 6 * px;
+  const x0 = Math.max(borde, c.x * W), y0 = Math.max(borde, c.y * H);
+  const x1 = Math.min(W - borde, (c.x + c.w) * W), y1 = Math.min(H - borde, (c.y + c.h) * H);
+  const r = Math.min(24 * px, (x1 - x0) / 5), l = r + Math.min(12 * px, (x1 - x0) / 12);
   ctx.save();
-  const r = Math.min(46 * dpr, w / 3.5);
-  ctx.fillStyle = `rgba(0,0,0,${(0.76 * fuerza).toFixed(3)})`;
+  ctx.lineCap = 'round';
+  ctx.shadowColor = 'rgba(0,0,0,0.45)'; ctx.shadowBlur = 5 * px;
+  ctx.strokeStyle = listo ? COLOR.listo : '#fff'; ctx.lineWidth = 2.5 * px;
   ctx.beginPath();
-  ctx.rect(0, 0, W, H);
-  ctx.roundRect(x, y, w, h, r);
-  ctx.fill('evenodd');
-  // Resplandor: aros cada vez más anchos y tenues, solo hacia afuera.
-  ctx.fillStyle = `rgba(255,255,255,${(0.03 * fuerza).toFixed(3)})`;
-  for (const a of [0.5, 1, 1.75, 2.5, 3.25, 4, 5, 6, 7, 8, 9]) {
-    const m = a * dpr;
-    ctx.beginPath();
-    ctx.roundRect(x - m, y - m, w + 2 * m, h + 2 * m, r + m);
-    ctx.roundRect(x, y, w, h, r);
-    ctx.fill('evenodd');
+  for (const [x, y, sx, sy] of [[x0, y0, 1, 1], [x1, y0, -1, 1], [x1, y1, -1, -1], [x0, y1, 1, -1]]) {
+    ctx.moveTo(x, y + sy * l); ctx.lineTo(x, y + sy * r);
+    ctx.quadraticCurveTo(x, y, x + sx * r, y); ctx.lineTo(x + sx * l, y);
   }
-  if (etiqueta) {
-    const texto = etiqueta[0].toUpperCase() + etiqueta.slice(1);
-    ctx.font = `500 ${13 * dpr}px system-ui, -apple-system, sans-serif`;
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    const tw = ctx.measureText(texto).width, m = 12 * dpr, alto = 20 * dpr;
-    const tx = Math.min(Math.max(x + w / 2, tw / 2 + m), W - tw / 2 - m);
-    // Debajo de la toma; si no entra (ahí están los botones), arriba; si tampoco, adentro.
-    const piso = H - 62 * dpr;
-    let ty = y + h + m + alto / 2;
-    if (arriba && y - m - alto > m) ty = y - m - alto / 2;
-    else if (ty + alto / 2 > piso) ty = y - m - alto / 2;
-    if (ty - alto / 2 < m) ty = Math.min(y + h, piso) - m - alto / 2;
-    ctx.fillStyle = 'rgba(0,0,0,0.42)';
-    ctx.beginPath(); ctx.roundRect(tx - tw / 2 - 11 * dpr, ty - 13 * dpr, tw + 22 * dpr, 26 * dpr, 13 * dpr); ctx.fill();
-    ctx.fillStyle = '#fff';
-    ctx.fillText(texto, tx, ty);
-  }
+  ctx.stroke();
   ctx.restore();
 }
 
-// La guía para apuntar: un aro fino en el centro del visor (lo que mueve la
-// persona) y una flecha delgada, que nace tenue y se afirma en la punta, hasta
-// el centro de la toma. Cuando el aro llega, se llena de verde con una tilde.
-export function dibujarFlecha(ctx, W, H, d, lista = false) {
-  const px = ctx.dpr || 1, r = 11 * px, x0 = W / 2, y0 = H / 2;
-  // Si el centro de la toma se va de la pantalla, la flecha llega hasta el borde.
-  const m = 30 * px;
-  const x1 = Math.min(W - m, Math.max(m, (d.x + d.w / 2) * W)), y1 = Math.min(H - m, Math.max(m, (d.y + d.h / 2) * H));
-  const largo = Math.hypot(x1 - x0, y1 - y0), ux = largo ? (x1 - x0) / largo : 0, uy = largo ? (y1 - y0) / largo : 0;
-  const linea = (...p) => { ctx.beginPath(); ctx.moveTo(p[0], p[1]); for (let i = 2; i < p.length; i += 2) ctx.lineTo(p[i], p[i + 1]); ctx.stroke(); };
-  const color = lista ? COLOR.listo : '#fff';
+// La guía para apuntar, una sola cosa: llevar el punto (pegado a la escena, en
+// el centro de la toma `d`) adentro del círculo, que está quieto en el medio.
+export function dibujarPunto(ctx, W, H, d, listo = false) {
+  const px = ctx.dpr || 1, m = 24 * px;
+  const x = Math.min(W - m, Math.max(m, (d.x + d.w / 2) * W)), y = Math.min(H - m, Math.max(m, (d.y + d.h / 2) * H));
+  const redondo = (cx, cy, r) => { ctx.beginPath(); ctx.arc(cx, cy, r, 0, 2 * Math.PI); };
   ctx.save();
-  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-  // Sombra suave en vez de borde: se ve también sobre un cielo blanco.
-  ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 5 * px;
-  ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 1.5 * px;
-  ctx.beginPath(); ctx.arc(x0, y0, r, 0, 2 * Math.PI);
-  if (lista) {
-    ctx.fill();
-    ctx.shadowBlur = 0; ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.75 * px;
-    linea(x0 - 4.2 * px, y0 + 0.3 * px, x0 - 1.2 * px, y0 + 3.3 * px, x0 + 4.5 * px, y0 - 3.2 * px);
-    ctx.restore();
-    return;
-  }
-  ctx.stroke();
-  if (largo > r + 14 * px) {
-    const a = r + 5 * px, X = x0 + ux * largo, Y = y0 + uy * largo, p = 6.5 * px;
-    const g = ctx.createLinearGradient(x0 + ux * a, y0 + uy * a, X, Y);
-    g.addColorStop(0, 'rgba(255,255,255,0.25)'); g.addColorStop(0.7, '#fff');
-    ctx.strokeStyle = g;
-    linea(x0 + ux * a, y0 + uy * a, X, Y);
-    ctx.strokeStyle = '#fff';
-    linea(X - (ux - uy * 0.75) * p, Y - (uy + ux * 0.75) * p, X, Y, X - (ux + uy * 0.75) * p, Y - (uy - ux * 0.75) * p);
-  } else if (largo > 2 * px) {
-    // Ya casi: queda solo el punto al que hay que llegar.
-    ctx.beginPath(); ctx.arc(x1, y1, 2.75 * px, 0, 2 * Math.PI); ctx.fill();
-  }
+  ctx.shadowColor = 'rgba(0,0,0,0.5)'; ctx.shadowBlur = 5 * px;
+  ctx.strokeStyle = listo ? COLOR.listo : '#fff'; ctx.lineWidth = 2 * px;
+  redondo(W / 2, H / 2, 17 * px); ctx.stroke();
+  ctx.fillStyle = '#fff'; redondo(x, y, 9 * px); ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = listo ? COLOR.listo : COLOR.guia; redondo(x, y, 6.5 * px); ctx.fill();
   ctx.restore();
 }
