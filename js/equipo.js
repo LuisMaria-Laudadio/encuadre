@@ -87,6 +87,13 @@ export function lenteDe({ frontal = false, optico = 1, varias = false, nombre = 
   return /ultra/i.test(nombre) ? 'ultra' : 'principal';
 }
 
+// Desde qué zoom usa el teleobjetivo este teléfono (3 en el 13 Pro); 0 si no
+// tiene, no se sabe o la cámara no llega (`max`).
+export function teleDesde(modelo, max = 0) {
+  const m = porNombre(modelo), x = m && m.lentes.tele ? m.lentes.teleX : 0;
+  return x && max >= x ? x : 0;
+}
+
 const CAMARAS = { frontal: 'Cámara frontal', ultra: 'Ultra gran angular', principal: 'Cámara principal', tele: 'Teleobjetivo' };
 const num = (n) => String(n).replace('.', ',');
 export function textoCamara(lente, modelo = '') {

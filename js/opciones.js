@@ -13,6 +13,8 @@ const CALIDAD_MINIMA = 0.6; // una alternativa no puede ser mucho peor que la pr
 // r: resultado del análisis (analisis.js). `entera`: la vista completa, que es
 // la primera opción cuando el motor dice que así ya está bien.
 export function opcionesEncuadre(r, entera = { x: 0, y: 0, w: 1, h: 1 }) {
+  // Mirando con la ultra gran angular, "así como está" es la ventana de 1×.
+  if (r.entera && !r.consejo.aviso) entera = r.entera;
   const conCuadro = r.sugerido && r.consejo.mostrarSugerencia;
   const primera = conCuadro
     ? { estilo: r.estilo, caja: r.sugerido.caja, total: r.sugerido.total }

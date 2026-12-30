@@ -197,18 +197,37 @@ export function dibujarMarco(ctx, W, H, c, listo = false) {
   ctx.restore();
 }
 
-// La guía para apuntar, una sola cosa: llevar el punto (pegado a la escena, en
-// el centro de la toma `d`) adentro del círculo, que está quieto en el medio.
-export function dibujarPunto(ctx, W, H, d, listo = false) {
-  const px = ctx.dpr || 1, m = 24 * px;
-  const x = Math.min(W - m, Math.max(m, (d.x + d.w / 2) * W)), y = Math.min(H - m, Math.max(m, (d.y + d.h / 2) * H));
-  const redondo = (cx, cy, r) => { ctx.beginPath(); ctx.arc(cx, cy, r, 0, 2 * Math.PI); };
+// La toma elegida, pegada a la escena: un cuadro redondeado, blanco, con su
+// cartelito. Verde cuando está en el medio.
+export function dibujarCuadro(ctx, W, H, c, cartel = '', listo = false) {
+  const px = ctx.dpr || 1, borde = 4 * px, w = Math.min(W - 2 * borde, c.w * W), h = Math.min(H - 2 * borde, c.h * H);
+  // Si se va de la pantalla queda contra el borde: siempre se ve para qué lado está.
+  const x = Math.min(W - borde - w, Math.max(borde, c.x * W)), y = Math.min(H - borde - h, Math.max(borde, c.y * H));
+  const color = listo ? COLOR.listo : '#fff';
   ctx.save();
-  ctx.shadowColor = 'rgba(0,0,0,0.5)'; ctx.shadowBlur = 5 * px;
-  ctx.strokeStyle = listo ? COLOR.listo : '#fff'; ctx.lineWidth = 2 * px;
-  redondo(W / 2, H / 2, 17 * px); ctx.stroke();
-  ctx.fillStyle = '#fff'; redondo(x, y, 9 * px); ctx.fill();
-  ctx.shadowBlur = 0;
-  ctx.fillStyle = listo ? COLOR.listo : COLOR.guia; redondo(x, y, 6.5 * px); ctx.fill();
+  ctx.shadowColor = 'rgba(0,0,0,0.5)'; ctx.shadowBlur = 6 * px;
+  ctx.strokeStyle = color; ctx.lineWidth = 3 * px;
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, Math.min(16 * px, w / 5)); ctx.stroke();
+  if (cartel) {
+    ctx.shadowBlur = 0;
+    ctx.font = `600 ${14 * px}px system-ui, -apple-system, sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const tw = ctx.measureText(cartel).width + 22 * px, th = 28 * px;
+    const tx = Math.min(W - borde - tw / 2, Math.max(borde + tw / 2, x + w / 2)), abajo = y + h + 8 * px + th < H - 52 * px;
+    const ty = abajo ? y + h + 8 * px + th / 2 : y - 8 * px - th / 2;
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.roundRect(tx - tw / 2, ty - th / 2, tw, th, th / 2); ctx.fill();
+    ctx.fillStyle = '#000'; ctx.fillText(cartel, tx, ty + 0.5 * px);
+  }
+  ctx.restore();
+}
+
+// El centro del visor: adonde hay que llevar el cuadro.
+export function dibujarCruz(ctx, W, H, listo = false) {
+  const px = ctx.dpr || 1, l = 11 * px, x = W / 2, y = H / 2;
+  ctx.save();
+  ctx.lineCap = 'round'; ctx.shadowColor = 'rgba(0,0,0,0.55)'; ctx.shadowBlur = 4 * px;
+  ctx.strokeStyle = listo ? COLOR.listo : '#fff'; ctx.lineWidth = 2.5 * px;
+  ctx.beginPath(); ctx.moveTo(x - l, y); ctx.lineTo(x + l, y); ctx.moveTo(x, y - l); ctx.lineTo(x, y + l); ctx.stroke();
   ctx.restore();
 }

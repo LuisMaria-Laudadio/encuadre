@@ -118,6 +118,38 @@ function contarIA(page) {
 }
 
 const fase = (page) => page.evaluate(() => window.encuadre.fijar.fase);
+// Un iPhone con tres lentes: el mundo es una foto y la cámara ve una ventana 3:4
+// de ella, que se achica con el zoom de la pista. window.cam: el centro (cx, cy)
+// se puede mover; `w`: cuánto del ancho entra a 1×. window.lente.pedidos: los zooms pedidos.
+const iphone = (page, foto, { cx = 0.5, cy = 0.5, w = 0.4 } = {}) => page.addInitScript(({ src, cx, cy, w }) => {
+  const cam = window.cam = { cx, cy, w }, lente = window.lente = { zoom: 1, pedidos: [] };
+  Object.defineProperty(navigator, 'userAgent', { get: () => 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1' });
+  Object.defineProperty(screen, 'width', { get: () => 390 }); Object.defineProperty(screen, 'height', { get: () => 844 });
+  Object.defineProperty(window, 'devicePixelRatio', { get: () => 3 });
+  const img = new Image(), lista = new Promise((r) => { img.onload = r; }); img.src = src;
+  const c = document.createElement('canvas'); c.width = 960; c.height = 1280;
+  const g = c.getContext('2d');
+  const pintar = () => {
+    const W = (cam.w / lente.zoom) * img.width, H = W * (4 / 3);
+    g.fillStyle = '#334'; g.fillRect(0, 0, 960, 1280); g.drawImage(img, cam.cx * img.width - W / 2, cam.cy * img.height - H / 2, W, H, 0, 0, 960, 1280);
+  };
+  setInterval(pintar, 33);
+  // La foto en alta sale de lo mismo que muestra el video, como en el teléfono.
+  window.ImageCapture = class { constructor(t) { this.track = t; } takePhoto() { return new Promise((r) => c.toBlob(r, 'image/jpeg', 0.95)); } };
+  const camaras = [['frente', 'Cámara delantera'], ['ancha', 'Cámara trasera'], ['triple', 'Cámara trasera triple']].map(([deviceId, label]) => ({ deviceId, label, kind: 'videoinput', groupId: '' }));
+  navigator.mediaDevices.enumerateDevices = async () => camaras;
+  navigator.mediaDevices.getUserMedia = async (q) => {
+    await lista;
+    const pedida = q.video && q.video.deviceId && q.video.deviceId.ideal, id = pedida || 'ancha', triple = id === 'triple';
+    lente.zoom = 1; lente.camara = id; pintar();
+    const s = c.captureStream(30), t = s.getVideoTracks()[0];
+    t.getCapabilities = () => ({ zoom: triple ? { min: 0.5, max: 10 } : { min: 1, max: 5 } });
+    t.getSettings = () => ({ deviceId: id, zoom: lente.zoom });
+    t.applyConstraints = async (r) => { const z = r && r.advanced && r.advanced[0].zoom; if (z) { lente.pedidos.push(z); lente.zoom = z; pintar(); } };
+    return s;
+  };
+}, { src: 'data:image/jpeg;base64,' + require('node:fs').readFileSync(foto).toString('base64'), cx, cy, w });
+
 const zoom = (page) => page.evaluate(() => 1 / window.encuadre.vista.w);
 
-module.exports = { playwright, devices: playwright.devices, RAIZ, servir, recursos, lanzar, vigilar, esperarIA, contarIA, fase, zoom, MOVIL };
+module.exports = { playwright, devices: playwright.devices, RAIZ, servir, recursos, lanzar, vigilar, esperarIA, contarIA, fase, zoom, iphone, MOVIL };

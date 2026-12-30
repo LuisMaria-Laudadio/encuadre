@@ -31,6 +31,18 @@ export function botonesZoom(rango, totalMax) {
   return base.filter((z) => z <= totalMax + 1e-6);
 }
 
+// Entre las cámaras traseras ({ id, nombre }), la que junta todas las lentes: la
+// triple o, si no hay, la doble con gran angular. Los nombres vienen en el idioma
+// del teléfono. '' si no hay o si ya es la que está abierta.
+export function camaraCompleta(camaras, abierta = '') {
+  const traseras = (camaras || []).filter((c) => c.id && c.nombre && !/front|frontal|delantera|user|selfie/i.test(c.nombre));
+  const c = traseras.find((q) => /tr[ií]pl/i.test(q.nombre)) || traseras.find((q) => /dual|doble|dupla|duplo/i.test(q.nombre) && /wide|angular/i.test(q.nombre));
+  return c && c.id !== abierta ? c.id : '';
+}
+
+// Con qué zoom se abre: la lente más abierta si la hay (0,5×) o la principal.
+export const lenteInicial = (rango, abierta = false) => (rango ? (abierta && rango.min <= 0.6 ? Math.max(0.5, rango.min) : limitar(1, rango.min, rango.max)) : 1);
+
 // La lente pasa de un zoom a otro `f` veces mayor: el zoom es centrado, así que
 // lo que estaba en x del campo queda en 0.5 + (x − 0.5)·f, y los tamaños por f.
 export function escalarCaja(c, f) {
@@ -168,7 +180,7 @@ export function decidirApuntado(c, ms) {
 
 // Guía para centrar la toma: de la mira (el centro del visor) al centro del
 // cuadro `d` (0..1 de la pantalla). `falta`: distancia en partes del ancho.
-export const GUIA = { minima: 0.05, centro: 0.04, suelta: 0.07, firme: 350 };
+export const GUIA = { minima: 0.04, centro: 0.04, suelta: 0.06, firme: 260 };
 export function guiaHacia(d, ancho, alto) {
   const dx = (d.x + d.w / 2 - 0.5) * ancho, dy = (d.y + d.h / 2 - 0.5) * alto, largo = Math.hypot(dx, dy);
   const partes = [];

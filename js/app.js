@@ -15,17 +15,17 @@ import {
 } from './presets.js';
 import { revelarImagen, tomar, liberar, girar } from './revelado.js';
 import { cuartosDeGiro } from './captura.js';
-import { IPHONES, posibles, telefono, lentesDe, lenteDe, textoCamara } from './equipo.js';
+import { IPHONES, posibles, telefono, lentesDe, lenteDe, textoCamara, teleDesde } from './equipo.js';
 import { abrirGaleria, nuevoId, unir, pendientes, nombresUnicos, conFecha, pedirPersistencia } from './galeria.js';
 import { NOMBRES, ESTILOS } from './escena.js';
 import { opcionesEncuadre, proximaOpcion, seRepite, nombrarToma, textoToma } from './opciones.js';
 import { escucharGestos } from './gestos.js';
 import {
   COLOR, dibujarGrilla, dibujarCaja, dibujarFantasma, dibujarEsqueleto, dibujarNivel, svgPose,
-  dibujarObjetos, dibujarHorizonte, dibujarMarco, dibujarPunto, svgIcono,
+  dibujarObjetos, dibujarHorizonte, dibujarMarco, dibujarCuadro, dibujarCruz, svgIcono,
 } from './dibujo.js';
 import {
-  rangoZoom, botonesZoom, escalarCaja, centrada, dentroDelCampo,
+  rangoZoom, botonesZoom, camaraCompleta, lenteInicial, opticoPara, escalarCaja, centrada, dentroDelCampo,
   tamanoSalida, grises, parecido, magnitudGiro, suavizar, umbralQuieto,
   desvio, limitarAlCampo, decidirApuntado, guiaHacia, pasoGuia, GUIA, seguirSuave, cadaLectura,
 } from './camara.js';
@@ -271,7 +271,7 @@ async function iniciarCamara() {
   try {
     nuevo = await navigator.mediaDevices.getUserMedia({
       audio: false,
-      video: { facingMode: estado.frontal ? 'user' : 'environment', width: { ideal: 1920 }, height: { ideal: 1440 } },
+      video: { ...(camaraElegida && !estado.frontal ? { deviceId: { ideal: camaraElegida } } : {}), facingMode: estado.frontal ? 'user' : 'environment', width: { ideal: 1920 }, height: { ideal: 1440 } },
     });
   } catch (e) {
     // Compus sin cámara trasera o con cámaras virtuales: cualquier cámara sirve.
@@ -282,11 +282,51 @@ async function iniciarCamara() {
   if (gen !== generacion) { nuevo.getTracks().forEach((t) => t.stop()); return; }
   flujo = nuevo;
   prepararPista(flujo.getVideoTracks()[0]);
-  mirarEquipo();
+  await conPlazo(mirarEquipo(), 800);
+  if (gen !== generacion) return;
+  if (await pasarACamaraCompleta()) { if (gen === generacion) await iniciarCamara(); return; }
+  await ponerLenteInicial();
+  if (gen !== generacion) return;
   video.srcObject = flujo;
   vigilarTamano(video);
   await reproducir(video);
   if (gen === generacion) usarFuente({ el: video, tipo: 'video' });
+}
+
+// El iPhone tiene una cámara "triple" (o doble) que junta todas las lentes y
+// cambia sola entre ellas según el zoom. Si el navegador abrió otra, se pasa a
+// esa, una sola vez, y queda anotada para abrirla directo.
+let camaraElegida = '', camaraProbada = false;
+try { camaraElegida = localStorage.getItem('encuadre.camara') || ''; } catch { /* sin storage */ }
+async function pasarACamaraCompleta() {
+  if (camaraProbada || estado.frontal || !pista || (optico.rango && optico.rango.min < 0.99)) return false;
+  camaraProbada = true;
+  const otra = camaraCompleta(equipo.camaras, pista.getSettings().deviceId);
+  if (!otra) return false;
+  camaraElegida = otra;
+  try { localStorage.setItem('encuadre.camara', otra); } catch { /* sin storage */ }
+  return true;
+}
+
+// Escena mira con la lente más abierta (0,5×): entra más escena, el cuadro se ve
+// chico y hay lugar para acercarse con las otras lentes. Personas, con la principal.
+const lenteBase = () => lenteInicial(optico.rango, estado.modo === 'escena' && !estado.frontal);
+async function ponerLenteInicial() {
+  const t = pista, z = lenteBase();
+  if (!t || !optico.rango || Math.abs(optico.actual - z) < 0.01) return;
+  try {
+    await conPlazo(t.applyConstraints(restricciones({ zoom: z })), 1500);
+    if (t !== pista) return;
+    const real = t.getSettings().zoom;
+    optico.actual = typeof real === 'number' && real > 0 ? real : z;
+  } catch (e) { console.warn('No pude poner la lente inicial', e); }
+}
+// De vuelta a la vista abierta, sin zoom. Devuelve si sigue vigente.
+async function volverALaBase() {
+  if (optico.rango && !(await irALente(lenteBase()))) return false;
+  const id = optico.pedido;
+  if (vista.w < 0.99) { vistaMeta = { x: 0, y: 0, w: 1, h: 1 }; await finDeVista(id); }
+  return id === optico.pedido;
 }
 
 function pararFlujo() {
@@ -627,10 +667,11 @@ function bucle(ahora) {
 // convierte entero aunque el canvas sea chico), así que se hace una vez.
 function tomarCuadro() {
   const c = campo(), t0 = performance.now();
-  const OW = OBJETOS_ANCHO, OH = Math.round(OBJETOS_ANCHO / proporcion());
+  // Con la ultra gran angular todo se ve a la mitad: se lee con más detalle.
+  const OW = amplia() ? 512 : OBJETOS_ANCHO, OH = Math.round(OW / proporcion());
   if (lo.width !== OW || lo.height !== OH) { lo.width = OW; lo.height = OH; }
   co.drawImage(fuente.el, c.x, c.y, c.w, c.h, 0, 0, OW, OH);
-  const MW = MAPA_ANCHO, MH = Math.round(MAPA_ANCHO / proporcion());
+  const MW = amplia() ? Math.round(MAPA_ANCHO / optico.actual) : MAPA_ANCHO, MH = Math.round(MW / proporcion());
   if (lm.width !== MW || lm.height !== MH) { lm.width = MW; lm.height = MH; }
   cm.imageSmoothingQuality = 'high';
   cm.drawImage(lo, 0, 0, MW, MH);
@@ -702,6 +743,7 @@ function aCampo(u, v) {
 
 const lt = document.createElement('canvas');
 const ct = lt.getContext('2d', { willReadFrequently: true });
+const amplia = () => fuente.tipo === 'video' && optico.actual < 0.8; // se ve con la ultra gran angular
 const RASTREO_ANCHO = 80, CADA_RASTREO = 90;
 const fijar = { fase: 'libre', desde: 0, caja: null, base: null, objetivo: null, arrastre: null, ultimaInteraccion: 0, ultimoRastreo: 0, pedidoDesde: 0, apuntando: false, guia: null, corrido: { x: 0, y: 0 }, mov: { x: 0, y: 0 }, lente: false, epoca: 0, pedido: 0 };
 
@@ -725,6 +767,11 @@ async function escanear() {
   cambiarFase('escaneando');
   const id = ++escena.escaneos, t0 = performance.now();
   const vigente = () => escena.escaneos === id && fijar.fase === 'escaneando' && estado.modo === 'escena';
+  // Siempre se busca con la vista abierta, aunque antes hubiera zoom.
+  if (fuente.tipo === 'video' && ((optico.rango && Math.abs(optico.actual - lenteBase()) > 0.01) || vista.w < 0.99)) {
+    await volverALaBase();
+    if (!vigente()) return;
+  }
   // El análisis queda medido con esta lente y esta vista (para reusarlo después).
   escena.opticoEscaneo = optico.actual; escena.vistaEscaneo = { ...(vistaMeta || vista) }; escena.zoomMaxEscaneo = zoomMax();
   try {
@@ -748,7 +795,7 @@ async function escanear() {
     const firma = grises(toma.px);
     if (!mismaEscena(firma)) escena.vistas = [];
     escena.firma = { gris: firma, lente: optico.actual };
-    const r = await recibir(analista.pedir({ vista: escena.vistaEscaneo, zoomMax: escena.zoomMaxEscaneo, estilo: estado.estilo, nivel: estado.nivel, rgba: toma.px, w: toma.w, h: toma.h, objetos: escena.objetos, suavizar: false, afuera: 0, anchoCampo: toma.anchoCampo }, [toma.px.buffer]));
+    const r = await recibir(analista.pedir({ vista: escena.vistaEscaneo, zoomMax: escena.zoomMaxEscaneo, estilo: estado.estilo, nivel: estado.nivel, rgba: toma.px, w: toma.w, h: toma.h, objetos: escena.objetos, suavizar: false, afuera: 0, anchoCampo: toma.anchoCampo, base: amplia() ? optico.actual : 1, tele: fuente.tipo === 'video' && optico.rango ? teleDesde(miTelefono(), optico.rango.max) : 0 }, [toma.px.buffer]));
     if (!vigente()) return;
     if (!r) throw new Error('sin resultado');
     const total = performance.now() - t0;
@@ -789,8 +836,14 @@ function firmaActual() {
 
 // "✦ Otra": pasa al siguiente cuadro bueno, sin volver a buscar. Si había un
 // aviso (sin sujeto, poca luz…) o la cámara ya apunta a otro lado, busca de nuevo.
-function otraOpcion() {
-  if (fijar.fase !== 'fijado') return;
+// Las opciones están medidas con la lente de la búsqueda: antes se vuelve a ella.
+async function volverALaBusqueda() {
+  const id = fijar.pedido;
+  if (fuente.tipo !== 'video' || !optico.rango || Math.abs(optico.actual / escena.opticoEscaneo - 1) < 0.01) return true;
+  return (await irALente(escena.opticoEscaneo)) && id === fijar.pedido;
+}
+async function otraOpcion() {
+  if (fijar.fase !== 'fijado' || !(await volverALaBusqueda()) || fijar.fase !== 'fijado') return;
   const n = escena.opciones.length;
   if (fijar.aviso || n < 2 || (fuente.tipo === 'video' && !mismaEscena(firmaActual()))) { soltarFijado(); escanear(); return; }
   escena.opcion = (escena.opcion + 1) % n;
@@ -822,9 +875,9 @@ function soltarFijado() {
   fijar.caja = fijar.objetivo = fijar.arrastre = null;
   fijar.apuntando = false; fijar.guia = null; fijar.refirmar = false;
   vistaMeta = { x: 0, y: 0, w: 1, h: 1 };
-  // Con lente: vuelve a la principal (1×), como el zoom digital vuelve a 1×.
-  if (optico.rango && Math.abs(optico.actual - 1) > 0.01) {
-    irALente(1).then((vigente) => { if (vigente && fijar.fase === 'libre') vistaMeta = { x: 0, y: 0, w: 1, h: 1 }; });
+  // Con lente: vuelve a la vista abierta, como el zoom digital vuelve a 1×.
+  if (optico.rango) {
+    irALente(lenteBase()).then((vigente) => { if (vigente && fijar.fase === 'libre') vistaMeta = { x: 0, y: 0, w: 1, h: 1 }; });
   }
 }
 
@@ -844,6 +897,7 @@ function sumarCorrido() {
 // (sin volver a mirar) y se propone el cuadro del estilo nuevo.
 async function reproponer() {
   if (estado.modo !== 'escena' || fijar.fase === 'libre' || fijar.fase === 'escaneando' || !escena.vistaEscaneo) return;
+  if (!(await volverALaBusqueda())) return;
   const id = ++escena.escaneos;
   const r = await recibir(analista.pedir({ vista: escena.vistaEscaneo, zoomMax: escena.zoomMaxEscaneo, estilo: estado.estilo, nivel: estado.nivel, afuera: 0 }));
   if (!r || id !== escena.escaneos || estado.modo !== 'escena' || fijar.fase === 'libre' || fijar.fase === 'escaneando') return;
@@ -886,7 +940,7 @@ async function fijarCuadro({ directo = false, epocaToma = null } = {}) {
   } catch (e) { console.error(e); }
   if (fijar.fase !== 'fijando' || id !== fijar.pedido || estado.modo !== 'escena') return;
   fijar.caja = caja; fijar.base = { ...caja }; fijar.objetivo = { ...caja };
-  const entera = caja.w >= vista.w * 0.95;
+  const entera = caja.w >= (fuente.tipo === 'video' ? 1 : vista.w) * 0.95; // la cámara siempre se mira abierta
   if (!entera && epocaToma !== null && epocaToma === fijar.epoca) moverObjetivo();
   else { analista.reiniciarRastreo(); fijar.epoca++; fijar.mov = { x: 0, y: 0 }; }
   // Primero se muestra el cuadro sobre la vista entera, con su nombre, para
@@ -897,9 +951,10 @@ async function fijarCuadro({ directo = false, epocaToma = null } = {}) {
   fijar.presentarHasta = sinZoom || directo ? 0 : fijar.presentaDesde + PRESENTAR_MS;
   fijar.entrado = false;
   fijar.apuntando = false;
-  // Con la cámara y la toma a un costado, el cuadro queda quieto en el centro y
-  // un punto marca en la escena adónde apuntar. El zoom espera a la persona, el
-  // tiempo que haga falta.
+  fijar.lentePuesta = false;
+  // Con la cámara y la toma a un costado, el cuadro queda pegado a lo que hay que
+  // fotografiar: la persona lo lleva a la cruz del medio y ahí se acerca solo. El
+  // zoom la espera, el tiempo que haga falta.
   fijar.guia = !sinZoom && !directo && fuente.tipo === 'video' && guiaHacia(aVista(fijar.objetivo), cuadroW, cuadroH).falta > GUIA.minima ? {} : null;
   if (fijar.guia) fijar.presentarHasta = Infinity;
   else if (!sinZoom && fuente.tipo === 'video') centrarObjetivo();
@@ -922,8 +977,8 @@ function entrarAlCuadro() {
   fijar.entrado = true;
   fijar.refirmar = !!fijar.guia; fijar.guia = null;
   const caja = fijar.objetivo;
-  // Un solo movimiento y todo digital: cambiar de lente en el medio frenaba el
-  // zoom dos veces. La foto sale igual en alta (takePhoto).
+  // Un solo movimiento continuo; al llegar, la lente toma el lugar del recorte
+  // (ver pasarALente): cambiar en el medio frenaba el zoom dos veces.
   fijar.apuntaDesde = performance.now();
   fijar.apuntando = decidirApuntado(caja, 0);
   // Si el cuadro se sale de lo que ve la cámara, primero hay que apuntar:
@@ -936,6 +991,18 @@ function entrarAlCuadro() {
 }
 
 // ---------- Lente (zoom óptico) ----------
+
+// Ya acercado: la lente que corresponde hace el zoom de verdad y el recorte
+// digital desaparece (o queda en lo mínimo si la toma no está en el medio).
+let pasoLente = Promise.resolve();
+function pasarALente() {
+  if (!optico.rango || fuente.tipo !== 'video' || fijar.fase !== 'fijado' || !fijar.objetivo) return pasoLente;
+  const z = opticoPara(vista, optico.actual, optico.rango, 0);
+  if (z / optico.actual < 1.04) return pasoLente;
+  const id = ++optico.pedido;
+  optico.cola = optico.cola.then(() => (id === optico.pedido && fijar.fase === 'fijado' ? cambiarOptico(z) : false)).catch(() => false);
+  return (pasoLente = optico.cola);
+}
 
 // Espera a que termine la animación de la vista (o a que otro pedido la reemplace).
 async function finDeVista(id, tope = 2000) {
@@ -962,6 +1029,10 @@ function cuadrosNuevos(n) {
 async function irALente(z) {
   const id = ++optico.pedido;
   if (!optico.rango || !pista) return true;
+  // Con un cambio de lente en camino, `actual` todavía es la anterior.
+  await optico.cola;
+  if (id !== optico.pedido) return false;
+  if (!optico.rango || !pista) return true;
   z = Math.min(optico.rango.max, Math.max(optico.rango.min, z));
   const f = z / optico.actual;
   if (Math.abs(f - 1) < 0.01) return true;
@@ -971,7 +1042,7 @@ async function irALente(z) {
     if (id !== optico.pedido) return false;
   }
   // Un cambio de lente por vez (applyConstraints en paralelo se pisan).
-  optico.cola = optico.cola.then(() => cambiarOptico(z)).catch(() => false);
+  optico.cola = optico.cola.then(() => (id === optico.pedido ? cambiarOptico(z) : false)).catch(() => false);
   await optico.cola;
   return id === optico.pedido;
 }
@@ -985,7 +1056,7 @@ async function cambiarOptico(z) {
     await t.applyConstraints(restricciones({ zoom: z }));
     if (t !== pista) return false;
     const real = t.getSettings().zoom;
-    await cuadrosNuevos(2);
+    await cuadrosNuevos(4); // el cambio de lente tarda unos cuadros en verse
     if (t !== pista) return false;
     const nuevo = typeof real === 'number' && real > 0 ? real : z;
     optico.actual = nuevo;
@@ -997,7 +1068,7 @@ async function cambiarOptico(z) {
     if (t === pista) optico.rango = null;
     return false;
   } finally {
-    descongelar(160);
+    descongelar(240);
     pintarZooms();
   }
 }
@@ -1221,18 +1292,21 @@ function cicloFijar(ahora) {
       actualizarApuntado(ahora);
       // Apuntando se movió el celular: "la misma escena" ahora es lo que se ve acá.
       if (fijar.refirmar && !vistaMeta && !fijar.apuntando) { fijar.refirmar = false; if (escena.firma) escena.firma = { ...escena.firma, gris: firmaActual() }; }
+      if (!fijar.lentePuesta && !vistaMeta && !fijar.apuntando && !disparando) { fijar.lentePuesta = true; pasarALente(); }
     }
   }
 }
 
+// Una sola instrucción, corta: para qué lado mover el celular.
+const aDonde = (c) => `Mové el celular ${guiaHacia(aVista(c), cuadroW, cuadroH).hacia || 'un poco'}`;
 // Consejo mientras está fijado: hacia dónde mover el celular, o listo.
 function consejoFijado() {
   if (!fijar.entrado && fijar.guia) {
-    return { texto: fijar.guia.desde ? '¡Ahí! Quedate quieto…' : 'Mové el celular: llevá el punto al círculo', listo: false, apuntando: false, presentando: true, guiando: true };
+    return { texto: fijar.guia.desde ? '¡Ahí! Quedate quieto…' : aDonde(fijar.mostrado || fijar.objetivo), listo: false, apuntando: false, presentando: true, guiando: true };
   }
   if (!fijar.entrado) return { texto: 'Esta es tu toma · tocá para acercarte ya', listo: false, apuntando: false, presentando: true };
-  if (fijar.apuntando) return { texto: 'Mové el celular: llevá el punto al círculo', listo: false, apuntando: true };
-  if (vistaMeta) return { texto: 'Centrado · encuadrando…', listo: false, apuntando: false };
+  if (fijar.apuntando) return { texto: aDonde(fijar.objetivo), listo: false, apuntando: true };
+  if (vistaMeta) return { texto: 'Acercando…', listo: false, apuntando: false };
   const a = fijar.aviso;
   // "Enderezá" con el sensor de nivel se va solo cuando el celular queda derecho.
   if (a && !(a.tipo === 'torcido' && estado.nivel !== null && Math.abs(estado.nivel) <= 3)) return { texto: a.texto, listo: false, apuntando: false, aviso: true };
@@ -1301,17 +1375,17 @@ function pintarEscena(ahora) {
   if (fase === 'escaneando') dibujarBarrida(cc, W, H, ahora - fijar.desde);
   if (fase === 'fijado' && fijar.objetivo) {
     const f = consejoFijado();
-    // Nada se oscurece y el cuadro no se mueve de su lugar: con la cámara, en el
-    // centro; en una foto, donde está la toma.
+    // Nada se oscurece: un cuadro sobre lo que hay que fotografiar y, con la
+    // cámara, una cruz quieta en el medio adonde llevarlo.
     if ((f.presentando || f.apuntando) && !vistaMeta) {
       fijar.pintado = fijar.mostrado || fijar.objetivo;
       const guiando = f.guiando || f.apuntando, llego = !!(fijar.guia && fijar.guia.desde), d = aVista(fijar.pintado);
       cc.globalAlpha = Math.min(1, (ahora - fijar.presentaDesde) / APARECE);
-      dibujarMarco(cc, W, H, guiando ? centrada(d.w, d.h) : d, llego);
-      if (guiando) dibujarPunto(cc, W, H, d, llego);
+      dibujarCuadro(cc, W, H, d, guiando && !llego ? 'Apuntá acá' : '', llego);
+      if (guiando) dibujarCruz(cc, W, H, llego);
       cc.globalAlpha = 1;
       if (f.apuntando) escena.sucio = true;
-    }
+    } else if (vistaMeta && fijar.entrado && fuente.tipo === 'video') dibujarCruz(cc, W, H, true);
   }
   dibujarNivel(cc, W, H, estado.nivel);
   if (progreso > 0) { cc.fillStyle = COLOR.listo; cc.fillRect(0, H - 4 * dpr, W * Math.min(1, progreso), 4 * dpr); }
@@ -1531,6 +1605,8 @@ async function disparar() {
       vista = limitarAlCampo(fijar.objetivo); vistaMeta = null; fijar.entrado = true;
       colocarVista(); escena.sucio = true;
     }
+    // La foto se saca con la lente que corresponde, no con el recorte.
+    if (video && fijar.fase === 'fijado' && !fijar.apuntando) { fijar.lentePuesta = true; await conPlazo(pasarALente(), 1200); }
     const rec = rectFuente(), frontal = estado.frontal, zoom = zoomTotal(), s = tamanoSalida(rec.w, rec.h);
     // Con la pantalla en vertical y el teléfono acostado, la foto se endereza.
     const cuartos = video && w < h ? cuartosDeGiro(movimiento.g, movimiento.signo, anguloPantalla()) : 0;
@@ -1680,7 +1756,7 @@ function textoMarco(f) {
 
 const conNombre = (f) => f.marco === 'papel' || f.marco === 'negro';
 const CLAVE_TELEFONO = 'encuadre.telefono';
-const equipo = { lentes: null, modelo: '', elegido: '' };
+const equipo = { camaras: [], lentes: null, modelo: '', elegido: '' };
 try { equipo.elegido = localStorage.getItem(CLAVE_TELEFONO) || ''; } catch { /* sin storage */ }
 const pantallaPropia = () => ({ ancho: screen.width, alto: screen.height, densidad: window.devicePixelRatio || 1 });
 const miTelefono = () => telefono({ agente: navigator.userAgent, modelo: equipo.modelo, pantalla: pantallaPropia(), ...equipo });
@@ -1688,6 +1764,7 @@ const miTelefono = () => telefono({ agente: navigator.userAgent, modelo: equipo.
 async function mirarEquipo() {
   try {
     const d = await navigator.mediaDevices.enumerateDevices();
+    equipo.camaras = d.filter((x) => x.kind === 'videoinput').map((x) => ({ id: x.deviceId, nombre: x.label }));
     equipo.lentes = lentesDe(d.filter((x) => x.kind === 'videoinput').map((x) => x.label));
     const ua = navigator.userAgentData;
     if (ua && ua.getHighEntropyValues) equipo.modelo = (await ua.getHighEntropyValues(['model'])).model || '';
@@ -2321,6 +2398,7 @@ function armarControles() {
     if (b.dataset.modo !== 'escena' && fijar.fase !== 'libre') { soltarFijado(); escena.escaneos++; }
     estado.modo = b.dataset.modo; imagenPendiente = true; consejoMostrado = ''; escena.sucio = true;
     if (estado.modo === 'personas') pedirPose();
+    if (fuente && fuente.tipo === 'video' && optico.rango) volverALaBase(); // cada modo tiene su lente
     guardarPrefs(); pintarControles();
   });
 

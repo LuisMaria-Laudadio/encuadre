@@ -6,7 +6,7 @@
 // coordenadas 0..1 del campo, la vista actual y el estilo elegido.
 // Salida: datos simples (se pueden mandar por postMessage).
 
-import { esPedazo, mapaSaliencia, reforzarConObjetos, detectarHorizonte, buscarEstilos, estabilizar, puntuar, consejoEscena, refinarCaja, ESTILOS, NOMBRES } from './escena.js';
+import { esPedazo, mapaSaliencia, reforzarConObjetos, detectarHorizonte, buscarEstilos, estabilizar, puntuar, consejoEscena, refinarCaja, prepararDatos, ESTILOS, NOMBRES, FONDOS } from './escena.js';
 import { sugerirPreset } from './presets.js';
 import { describir } from './describir.js';
 
@@ -45,7 +45,151 @@ function sujetoDe(m, crudos = [], interior = false) {
   return { caja: s.caja, nombre, vivo: !!(p && p.vivo), objeto, sobre: p && p.categoria !== 'dining table' ? apoyo(s.caja, crudos) : null };
 }
 
+// ---------- Mirar con la ultra gran angular ----------
+//
+// Con la lente de 0,5× entra el doble de escena. El motor está afinado para lo
+// que ve la cámara principal, así que el campo se parte en ventanas de 1×: se
+// analiza cada una como siempre y queda la que da la mejor foto. Las cajas
+// entran y salen en coordenadas del campo entero.
+
+const adentro = (v) => (c) => c && { ...c, x: (c.x - v.x) / v.w, y: (c.y - v.y) / v.h, w: c.w / v.w, h: c.h / v.h };
+const afueraDe = (v) => (c) => c && { ...c, x: v.x + c.x * v.w, y: v.y + c.y * v.h, w: c.w * v.w, h: c.h * v.h };
+const ENTERA = { x: 0, y: 0, w: 1, h: 1 };
+const caraEn = (m, v, c) => c && { ...m(c), ...(c.ojos ? { ojos: [(c.ojos[0] - v.x) / v.w, (c.ojos[1] - v.y) / v.h] } : {}) };
+
+// Los objetos que se ven en la ventana, recortados a ella.
+function objetosEn(v, objetos) {
+  const m = adentro(v), lista = [];
+  for (const o of objetos) {
+    const x = Math.max(o.x, v.x), y = Math.max(o.y, v.y), w = Math.min(o.x + o.w, v.x + v.w) - x, h = Math.min(o.y + o.h, v.y + v.h) - y;
+    if (w <= 0 || h <= 0 || w * h < 0.35 * o.w * o.h) continue;
+    const n = { ...o, ...m({ x, y, w, h }) };
+    if (o.cara) n.cara = caraEn(m, v, o.cara);
+    if (o.junto) n.junto = o.junto.map((c) => caraEn(m, v, c));
+    lista.push(n);
+  }
+  return lista;
+}
+
+function pixelesDe(v, rgba, w, h) {
+  const W = Math.round(v.w * w), H = Math.round(v.h * h), x0 = Math.min(w - W, Math.round(v.x * w)), y0 = Math.min(h - H, Math.round(v.y * h));
+  const px = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) px.set(rgba.subarray(((y0 + y) * w + x0) * 4, ((y0 + y) * w + x0 + W) * 4), y * W * 4);
+  return { rgba: px, w: W, h: H };
+}
+
+// El campo entero a la medida de una ventana (promedio de bloques).
+function achicar(rgba, w, h, W, H) {
+  const px = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const x0 = Math.floor((x * w) / W), x1 = Math.max(x0 + 1, Math.floor(((x + 1) * w) / W)), y0 = Math.floor((y * h) / H), y1 = Math.max(y0 + 1, Math.floor(((y + 1) * h) / H));
+    for (let c = 0; c < 4; c++) {
+      let s = 0;
+      for (let j = y0; j < y1; j++) for (let i = x0; i < x1; i++) s += rgba[(j * w + i) * 4 + c];
+      px[(y * W + x) * 4 + c] = s / ((x1 - x0) * (y1 - y0));
+    }
+  }
+  return px;
+}
+
+// Cuánto interés hay en una caja, de 0 a 1 (1 = la zona más llamativa de ese tamaño).
+function densidad(mapa, w, h) {
+  const I = new Float64Array((w + 1) * (h + 1));
+  for (let y = 0; y < h; y++) { let f = 0; for (let x = 0; x < w; x++) { f += mapa[y * w + x]; I[(y + 1) * (w + 1) + x + 1] = I[y * (w + 1) + x + 1] + f; } }
+  const media = (c) => {
+    const x0 = Math.max(0, Math.round(c.x * w)), y0 = Math.max(0, Math.round(c.y * h)), x1 = Math.min(w, Math.round((c.x + c.w) * w)), y1 = Math.min(h, Math.round((c.y + c.h) * h)), W = w + 1;
+    return x1 > x0 && y1 > y0 ? (I[y1 * W + x1] - I[y0 * W + x1] - I[y1 * W + x0] + I[y0 * W + x0]) / ((x1 - x0) * (y1 - y0)) : 0;
+  };
+  const vistos = new Map();
+  const pico = (l) => {
+    const k = Math.round(l * 20) / 20;
+    if (vistos.has(k)) return vistos.get(k);
+    let m = { v: 0, x: 0.5, y: 0.5 };
+    for (let y = 0; y <= 1 - k + 1e-9; y += 0.04) for (let x = 0; x <= 1 - k + 1e-9; x += 0.04) { const v = media({ x, y, w: k, h: k }); if (v > m.v) m = { v, x: x + k / 2, y: y + k / 2 }; }
+    vistos.set(k, m);
+    return m;
+  };
+  return { pico, en: (c) => { const p = pico(c.w).v; return p > 0 ? Math.min(1, media(c) / p) : 0; } };
+}
+
+// La punta de una torre (o de una montaña alta): si hay una, el cuadro la muestra.
+function puntaDe(sal, objetos) {
+  const p = prepararDatos({ sal, objetos, zoomMax: 3 }).punta;
+  return p && p.y > 0.03 && p.y < 0.6 ? p : null;
+}
+
+export function ventanasDe(lado, objetos = [], picos = [], punta = null) {
+  const libre = 1 - lado, lista = [];
+  const sumar = (x, y) => {
+    x = Math.min(libre, Math.max(0, x)); y = Math.min(libre, Math.max(0, y));
+    if (lista.every((v) => Math.hypot(v.x - x, v.y - y) > 0.09)) lista.push({ x, y, w: lado, h: lado });
+  };
+  // Primero alrededor de lo que se reconoció, después el resto de la escena.
+  for (const o of objetos.filter((q) => q.score >= 0.5 && Math.max(q.w, q.h) < 0.9 * lado).slice(0, 3)) sumar(o.x + o.w / 2 - lado / 2, o.y + o.h / 2 - lado / 2);
+  if (punta) sumar(punta.x - lado / 2, punta.y - 0.12);
+  for (const p of picos) sumar(p.x - lado / 2, p.y - lado / 2);
+  for (const y of [0.5, 0, 1]) for (const x of [0.5, 0, 1]) sumar(x * libre, y * libre);
+  return lista;
+}
+
 export function crearAnalizador() {
+  let uno = crearUno(), ventana = null; // la ventana ganadora del último análisis amplio
+  function volver(r) {
+    if (!r || !ventana) return r;
+    const m = afueraDe(ventana), t = (s) => s && { ...s, caja: m(s.caja) };
+    if (r.refinada !== undefined) return { ...r, refinada: t(r.refinada) };
+    return {
+      ...r, objetos: r.objetos.map(m), sujeto: t(r.sujeto), sugerido: t(r.sugerido), entera: ventana,
+      estilos: Object.fromEntries(Object.entries(r.estilos).map(([k, e]) => [k, t(e)])),
+      horizonte: r.horizonte && { ...r.horizonte, y: ventana.y + r.horizonte.y * ventana.h },
+    };
+  }
+  // base: con qué zoom se ve el campo (0,5 = la ultra gran angular). `rgba` tiene
+  // que venir más grande en la misma proporción.
+  function amplio({ base, ...d }) {
+    const t0 = Date.now();
+    let mejor = null;
+    const probar = (v, px, extra) => {
+      const a = crearUno(), r = a.analizar({ ...d, ...px, objetos: objetosEn(v, d.objetos || []), vista: ENTERA });
+      const total = r.sugerido ? r.sugerido.total : r.consejo.puntaje || 0;
+      // La persona ya está apuntando a lo que le interesa: lo del medio vale más.
+      const lejos = Math.hypot(v.x + v.w / 2 - 0.5, v.y + v.h / 2 - 0.5);
+      const nota = total + (extra ? extra(afueraDe(v)(r.sugerido ? r.sugerido.caja : ENTERA)) : 0) - 24 * lejos - (r.consejo.aviso ? 40 : 0);
+      if (!mejor || nota > mejor.nota) mejor = { nota, a, r, v };
+    };
+    const firmes = (d.objetos || []).filter((o) => o.score >= 0.5 && !esPedazo(o) && !FONDOS.has(o.categoria));
+    const W = Math.round(d.w * base), H = Math.round(d.h * base), chica = { rgba: achicar(d.rgba, d.w, d.h, W, H), w: W, h: H };
+    // Algo cerca, que no entra en una ventana: se mira el campo entero.
+    if (firmes.some((o) => Math.max(o.w, o.h) >= 0.9 * base)) probar(ENTERA, { ...chica, tele: d.tele ? d.tele / base : 0 });
+    else {
+      // Qué llama la atención en toda la escena: una ventana linda de un rincón
+      // sin interés no le gana a lo que uno miraría.
+      const sal = reforzarConObjetos(mapaSaliencia(chica.rgba, W, H), firmes), interes = densidad(sal.mapa, W, H);
+      const picos = [0.3, 0.42].map((l) => interes.pico(l)), punta = puntaDe(sal, firmes);
+      for (const v of ventanasDe(base, firmes, picos, punta)) {
+        probar(v, pixelesDe(v, d.rgba, d.w, d.h), (c) => {
+          const entero = firmes.length && firmes.slice(0, 2).some((o) => o.x >= c.x - 0.01 && o.y >= c.y - 0.01 && o.x + o.w <= c.x + c.w + 0.01 && o.y + o.h <= c.y + c.h + 0.01);
+          const conPunta = !punta || (punta.x > c.x && punta.x < c.x + c.w && punta.y > c.y && punta.y < c.y + 0.6 * c.h);
+          return 35 * interes.en(c) + (entero ? 12 : 0) + (conPunta ? 0 : punta.torre ? -18 : -14);
+        });
+      }
+    }
+    uno = mejor.a; ventana = mejor.v;
+    return { ...volver(mejor.r), ms: Date.now() - t0 };
+  }
+  return {
+    analizar(d) {
+      if (d.rgba && d.base && d.base < 0.8) return amplio(d);
+      if (d.rgba) ventana = null;
+      if (!ventana) return uno.analizar(d);
+      const m = adentro(ventana);
+      return volver(uno.analizar({ ...d, vista: ENTERA, refinar: d.refinar ? m(d.refinar) : null }));
+    },
+    reiniciar() { ventana = null; uno.reiniciar(); },
+  };
+}
+
+function crearUno() {
   let horizonte = null, sinHorizonte = 0;
   let sugeridos = {};
   let ultimo = null; // último análisis completo: { res, sal, rgba, w, h, objetos }
@@ -63,8 +207,9 @@ export function crearAnalizador() {
   }
 
   // rgba ausente = solo cambió la vista o el estilo: se reusa el último análisis.
+  // tele: desde qué zoom va el teleobjetivo del teléfono (0 = no tiene o no se sabe).
   // anchoCampo: ancho del campo en píxeles de la cámara (el zoom cuesta más si la foto va a quedar chica).
-  function analizar({ rgba = null, w, h, objetos = [], vista = { x: 0, y: 0, w: 1, h: 1 }, zoomMax = 2, estilo = 'recomendado', nivel = null, suavizar = true, refinar = null, afuera = 0.25, anchoCampo }) {
+  function analizar({ rgba = null, w, h, objetos = [], vista = { x: 0, y: 0, w: 1, h: 1 }, zoomMax = 2, estilo = 'recomendado', nivel = null, suavizar = true, refinar = null, afuera = 0.25, anchoCampo, tele = 0 }) {
     const t0 = Date.now();
     // Solo reacomodar un cuadro de tamaño fijo (lo eligió el usuario).
     if (refinar) {
@@ -77,7 +222,7 @@ export function crearAnalizador() {
       objetos = objetos.filter((o) => !esPedazo(o));
       const sal = reforzarConObjetos(mapaSaliencia(rgba, w, h), objetos);
       seguirHorizonte(detectarHorizonte(rgba, w, h), suavizar);
-      ultimo = { sal, res: buscarEstilos({ sal, objetos, horizonte, vista, zoomMax, afuera, anchoCampo }), rgba: new Uint8ClampedArray(rgba), w, h, objetos };
+      ultimo = { sal, res: buscarEstilos({ sal, objetos, horizonte, vista, zoomMax, afuera, anchoCampo, tele }), rgba: new Uint8ClampedArray(rgba), w, h, objetos };
     } else if (!ultimo) return null;
     const { sal, res } = ultimo;
     if (!rgba) res.actual = { caja: vista, ...puntuar(vista, res.datos, ESTILOS.recomendado) };

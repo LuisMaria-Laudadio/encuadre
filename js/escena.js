@@ -482,7 +482,7 @@ export const iou = (a, b) => { const i = area(interseccion(a, b)); return i / (a
 const gauss = (d, s) => Math.exp(-(d * d) / (2 * s * s));
 
 // Muebles y fondos: pueden estar en la foto, pero casi nunca son "el sujeto".
-const FONDOS = new Set(['dining table', 'chair', 'couch', 'bed', 'bench', 'refrigerator', 'oven', 'sink', 'toilet', 'tv']);
+export const FONDOS = new Set(['dining table', 'chair', 'couch', 'bed', 'bench', 'refrigerator', 'oven', 'sink', 'toilet', 'tv']);
 // Cosas de adentro: si el detector ve alguna (aunque dude), es un interior.
 const INTERIOR = new Set(['chair', 'couch', 'bed', 'dining table', 'tv', 'laptop', 'mouse', 'remote', 'keyboard', 'cell phone', 'microwave',
   'oven', 'toaster', 'sink', 'refrigerator', 'book', 'clock', 'vase', 'cup', 'bottle', 'wine glass', 'bowl', 'potted plant', 'backpack', 'handbag', 'scissors']);
@@ -696,7 +696,7 @@ const PESOS = { sujeto: 2.5, cortes: 2.5, tamano: 2, ubicacion: 2.5, bordes: 1.2
 // Debajo de esta confianza (ver relieveEnFranjas) no hay sujeto: no se inventa uno.
 export const CONFIANZA_MINIMA = 0.15;
 export const ZOOMS = [1, 1.12, 1.25, 1.37, 1.5, 1.75, 2, 2.25, 2.5, 3];
-export const ZOOM_PAISAJE = 2;
+export const ZOOM_PAISAJE = 2.5;
 
 // Estilos de encuadre. Cada uno cambia qué se premia:
 //   q: fracción de la foto que debería ocupar el sujeto.
@@ -743,7 +743,7 @@ const LLENAN = new Set(['car', 'truck', 'bus', 'train', 'motorcycle', 'bicycle',
 // Todo lo que la búsqueda necesita, calculado una vez por cuadro.
 // anchoCampo: ancho del campo en píxeles de la cámara (para saber cuánta
 // definición se pierde con el zoom); sin él se supone una cámara de celular.
-export function prepararDatos({ sal, objetos = [], horizonte = null, anchoCampo = 1500, zoomMax = 3 }) {
+export function prepararDatos({ sal, objetos = [], horizonte = null, anchoCampo = 1500, zoomMax = 3, tele = 0 }) {
   // Un reloj sin nada más de adentro es el de una torre: ni es un interior ni
   // es el tema, es un pedazo del edificio.
   if (!objetos.some((o) => o.score >= 0.3 && o.categoria !== 'clock' && INTERIOR.has(o.categoria))) objetos = objetos.filter((o) => o.categoria !== 'clock' || area(o) > 0.05);
@@ -774,7 +774,7 @@ export function prepararDatos({ sal, objetos = [], horizonte = null, anchoCampo 
   }
   const datos = {
     int: integral(sal), intDet: integral({ mapa: sal.detalle, w: sal.w, h: sal.h }),
-    luma: sal.luma, w: sal.w, h: sal.h, objetos: objs, anchoCampo, zoomMax,
+    luma: sal.luma, w: sal.w, h: sal.h, objetos: objs, anchoCampo, zoomMax, tele,
     interior, energia, cielo: sal.cielo, punta: null,
     sujetoSal: objs.length || confianza < CONFIANZA_MINIMA ? null : sujetoPorSaliencia(sal), horizonte,
     confianza: detectados.length ? 1 : confianza,
@@ -841,6 +841,8 @@ const confiable = (p, datos) => !!p && (p.masa || (!p.mancha && p.score >= (dato
 
 // Cuánto cuesta el zoom: poco si sobra definición, mucho si la foto va a
 // quedar chica. Un ×2 sobre un campo de 1080 px da una foto de 540 px.
+// El de un cuadro: con la medida del teleobjetivo no se pierde nada.
+const costoDe = (c, datos) => (datos.tele && Math.abs(c.w * datos.tele - 1) < 0.02 ? 1 : costoZoom(1 / c.w, datos.anchoCampo));
 export function costoZoom(z, anchoCampo = 1500) {
   const salida = anchoCampo / z;
   const k = 0.2 + 0.3 * limitar((1100 - salida) / 600);
@@ -963,7 +965,7 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
       const vh = (horizonte.y + horizonte.pendiente * (c.x + c.w / 2 - 0.5) - c.y) / c.h;
       hz = Math.max(gauss(vh - 1 / 3, 0.06), gauss(vh - 2 / 3, 0.06));
     }
-    partes.zoom = costoZoom(1 / c.w, datos.anchoCampo);
+    partes.zoom = costoDe(c, datos);
     return { total: Math.round(20 * (0.5 + 0.5 * hz) * partes.zoom), partes, sujeto: null };
   }
 
@@ -1052,7 +1054,7 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
   // sale de takePhoto (~12 MP) y un ×2,5 sigue teniendo buena definición.
   const chico = area(grupo.caja) < estilo.q[0] && (datos.interior || !horizonte);
   const firme = datos.tipo !== 'paisaje' && confiable(principal || grupo, datos);
-  partes.zoom = 1 - (firme ? 0.3 : chico || (principal && principal.masa) ? 0.55 : 1) * (1 - costoZoom(1 / c.w, datos.anchoCampo));
+  partes.zoom = 1 - (firme ? 0.3 : chico || (principal && principal.masa) ? 0.55 : 1) * (1 - costoDe(c, datos));
 
   // Persona más grande que el cuadro: si se corta, que no sea en el cuello,
   // los codos o las rodillas (proporciones de alguien parado).
@@ -1132,10 +1134,10 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
 // la cámara) y después afina alrededor de los mejores.
 // `afuera`: cuánto puede salirse del campo (fracción del lado); 0 = solo adentro.
 // El foco nunca ocupa casi toda la pantalla: como mucho esta parte del lado.
-export const FOCO_MAX = { objeto: 0.54, persona: 0.58, paisaje: 0.56 };
+export const FOCO_MAX = { objeto: 0.46, persona: 0.54, paisaje: 0.46 };
 // Una cara que llena la foto, o varias juntas: el foco se abre lo justo para no cortarlas.
 export const FOCO_CARAS = 0.72;
-export const FOCO_MIN = 0.5;
+export const FOCO_MIN = 0.4;
 export const FOCO_GRUPO = 0.8;
 export const FOCO_TORRE = 0.64; // una torre en un paisaje
 // Tamaño del foco según la distancia: algo lejos se ve chico y el foco se
@@ -1262,8 +1264,11 @@ function cabezasDe(datos) {
 // abiertos y queda el que da la mejor foto (la cosa entera, con aire). Abrir
 // cuesta: si dan casi igual, gana el más chico. En un paisaje cuesta menos,
 // porque lo que hay alrededor es parte de la foto.
-export const ABIERTOS = [0.62, 0.7, 0.78, 0.86, 0.94];
-const COSTO_ABRIR = { objeto: 30, paisaje: 24 };
+export const ABIERTOS = [0.54, 0.62, 0.7, 0.78, 0.86, 0.94];
+const COSTO_ABRIR = { objeto: 38, paisaje: 36 };
+// El teleobjetivo de verdad (tele = desde qué zoom, p. ej. 3) acerca sin perder
+// nitidez: si con su medida justa sale una buena foto, gana aunque puntúe algo menos.
+const VENTAJA_TELE = 14, TELE_MINIMO = 60;
 export function buscar(datos, estilo, opciones = {}) {
   const m = buscarCon(datos, estilo, opciones);
   if (estilo !== ESTILOS.recomendado || datos.tipo === 'persona' || !m || !datos.objetos.length) return m;
@@ -1273,11 +1278,16 @@ export function buscar(datos, estilo, opciones = {}) {
   // asa, la torta y el café): lo que desborda igual (un caracol, un montón de
   // lentejas) queda mejor un poco cerrado.
   const p = datos.objetos[0], definida = p.masa && !datos.interior && (datos.edificio || (datos.punta && datos.punta.torre) || (Math.min(p.w, p.h) < 0.7 && p.h > 0.85));
-  const hasta = p.mancha && !definida ? 0.78 : 0.94;
+  const hasta = definida || !(p.mancha || p.masa) ? 0.94 : 0.7;
   for (const lado of ABIERTOS) {
     if (lado < m.caja.w + 0.03 || lado > hasta) continue;
     const a = buscarCon(datos, estilo, { ...opciones, abierto: lado });
     if (a && neto(a) > neto(mejor) + 1) mejor = a;
+  }
+  // Solo para algo concreto que entre entero: un pedazo de montaña a 3× no es una foto.
+  if (datos.tele && !p.masa && Math.max(p.w, p.h) < 0.95 / datos.tele) {
+    const a = buscarCon(datos, estilo, { ...opciones, abierto: 1 / datos.tele });
+    if (a && a.total >= TELE_MINIMO && a.total + VENTAJA_TELE >= mejor.total) mejor = a;
   }
   return mejor;
 }
@@ -1285,7 +1295,8 @@ export function buscar(datos, estilo, opciones = {}) {
 function buscarCon(datos, estilo, { zoomMax = 2, afuera = 0.25, abierto = 0 } = {}) {
   // Paisaje (horizonte y nada de adentro): zoom moderado, hasta ×2; el
   // paisaje es parte de la foto. Detalle se acerca igual, es su gracia.
-  if (datos.horizonte && !datos.interior && estilo.extra !== 'textura') zoomMax = Math.min(zoomMax, ZOOM_PAISAJE);
+  if (abierto) zoomMax = Math.max(zoomMax, 1 / abierto);
+  else if (datos.horizonte && !datos.interior && estilo.extra !== 'textura') zoomMax = Math.min(zoomMax, ZOOM_PAISAJE);
   // Persona cortada por arriba o por un costado (una mano, media cara): cerrar
   // la recorta más todavía; a lo sumo un toque.
   const quien = datos.tipo === 'persona' && datos.objetos[0];
@@ -1293,7 +1304,7 @@ function buscarCon(datos, estilo, { zoomMax = 2, afuera = 0.25, abierto = 0 } = 
   const lado = estilo.persona ? ladoPrimerPlano(datos, zoomMax) : abierto || (estilo === ESTILOS.recomendado ? ladoFoco(datos) : FOCO_MAX.persona);
   if (!lado) return null;
   // Más cerrado que esto es un pedacito, no una foto.
-  if (estilo === ESTILOS.recomendado && datos.tipo !== 'persona') zoomMax = Math.min(zoomMax, 1 / FOCO_MIN);
+  if (!abierto && estilo === ESTILOS.recomendado && datos.tipo !== 'persona') zoomMax = Math.min(zoomMax, 1 / FOCO_MIN);
   const zoomMin = Math.min(zoomMax, Math.max(estilo.zoomMin || 1, 1 / lado));
   // Persona u objeto: el tamaño sale de la distancia, con poco margen. Paisaje: elige la búsqueda.
   const cerrado = estilo.persona || (estilo === ESTILOS.recomendado && datos.tipo !== 'paisaje' && datos.objetos.length);
@@ -1376,8 +1387,8 @@ export function elegirPrincipal(datos, { zoomMax = 2, afuera = 0.25, cuantos = 3
 }
 
 // Mejor recorte de cada estilo más el puntaje de la vista actual.
-export function buscarEstilos({ sal, objetos = [], horizonte = null, vista = { ...CAMPO }, zoomMax = 2, afuera = 0.25, estilos = Object.keys(ESTILOS), anchoCampo }) {
-  const datos = prepararDatos({ sal, objetos, horizonte, anchoCampo, zoomMax });
+export function buscarEstilos({ sal, objetos = [], horizonte = null, vista = { ...CAMPO }, zoomMax = 2, afuera = 0.25, estilos = Object.keys(ESTILOS), anchoCampo, tele = 0 }) {
+  const datos = prepararDatos({ sal, objetos, horizonte, anchoCampo, zoomMax, tele });
   elegirPrincipal(datos, { zoomMax, afuera });
   datos.tipo = tipoEscena(datos);
   const porEstilo = {};

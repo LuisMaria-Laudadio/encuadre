@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  camaraCompleta, lenteInicial,
   rangoZoom, botonesZoom, escalarCaja, centrada, dentroDelCampo, opticoPara, recorteFoto, espejarRect,
   tamanoSalida, grises, parecido, elegirVersion, magnitudGiro, suavizar, umbralQuieto, ZOOMS_DIGITALES,
   APUNTAR_MS, decidirApuntado, guiaHacia, pasoGuia, GUIA, seguirSuave, cadaLectura,
@@ -192,7 +193,7 @@ test('guía: termina solo cuando el punto se queda en el centro; un temblor no l
   const g = {};
   assert.equal(pasoGuia(g, 0.3, 0), false);
   assert.equal(pasoGuia(g, 0.04, 1000), false); // recién llega
-  assert.equal(pasoGuia(g, 0.07, 1100), false); // tiembla, sigue adentro
+  assert.equal(pasoGuia(g, 0.055, 1100), false); // tiembla, sigue adentro
   assert.equal(pasoGuia(g, 0.04, 1000 + GUIA.firme), true);
   const paso = {};
   pasoGuia(paso, 0.3, 0); pasoGuia(paso, 0.03, 100);
@@ -200,4 +201,20 @@ test('guía: termina solo cuando el punto se queda en el centro; un temblor no l
   assert.equal(pasoGuia(paso, 0.2, 5000), false);
   const quieta = {};
   for (const t of [0, 9000, 60000, 600000]) assert.equal(pasoGuia(quieta, 0.3, t), false); // se espera a la persona
+});
+
+test('camaraCompleta: la que junta todas las lentes, en el idioma del teléfono; nunca la de adelante ni la ya abierta', () => {
+  const es = [{ id: 'f', nombre: 'Cámara delantera' }, { id: 'd', nombre: 'Cámara trasera doble con gran angular' }, { id: 't', nombre: 'Cámara trasera triple' }, { id: 'p', nombre: 'Cámara trasera' }];
+  assert.equal(camaraCompleta(es, 'p'), 't');
+  assert.equal(camaraCompleta(es, 't'), '');
+  assert.equal(camaraCompleta([{ id: 'a', nombre: 'Back Camera' }, { id: 'b', nombre: 'Back Dual Wide Camera' }], 'a'), 'b');
+  assert.equal(camaraCompleta([{ id: 'a', nombre: 'Back Camera' }], 'a'), '');
+  assert.equal(camaraCompleta([{ id: 'x', nombre: '' }], ''), ''); // sin permiso todavía no hay nombres
+});
+
+test('lenteInicial: Escena abre en 0,5× si existe; Personas y las de una sola lente, en 1×', () => {
+  assert.equal(lenteInicial({ min: 0.5, max: 10 }, true), 0.5);
+  assert.equal(lenteInicial({ min: 0.5, max: 10 }, false), 1);
+  assert.equal(lenteInicial({ min: 1, max: 5 }, true), 1);
+  assert.equal(lenteInicial(null, true), 1);
 });
