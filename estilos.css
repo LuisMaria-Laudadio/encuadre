@@ -196,6 +196,10 @@ button:focus-visible, label:focus-within { outline: 2px solid var(--guia); outli
 .marco[data-marco="negro"] i { background: #0b0b0b; padding: 3px 3px 8px; box-shadow: inset 0 0 0 1px #333; }
 .marco[aria-pressed="true"] { color: var(--guia); }
 .marco[aria-pressed="true"] i { box-shadow: 0 0 0 2px var(--guia); }
+.telefono { flex: 1 0 100%; display: flex; justify-content: center; align-items: center; gap: 8px; color: var(--ink2); font-size: 13px; }
+.telefono select { border: 0; border-radius: 8px; padding: 3px 8px; background: var(--gris1); color: var(--ink); font: inherit; font-size: 16px; font-weight: 600; }
+.visor-marcos:has(.telefono) { row-gap: 8px; }
+.visor-marcos:has(.telefono) .marco i { width: 28px; height: 34px; }
 .visor-pestanas { display: flex; justify-content: center; gap: 22px; }
 .visor-pestanas button { --mas: -10px -10px; border: 0; background: none; padding: 4px 0; font-size: 13px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ink); }
 .visor-pestanas button[aria-selected="true"] { color: var(--guia); }

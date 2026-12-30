@@ -12,7 +12,7 @@
 // Al cambiar algo de este archivo, subí VERSION: el navegador instala el nuevo
 // y borra los cachés viejos.
 
-const VERSION = 'v15';
+const VERSION = 'v16';
 const APP = `encuadre-app-${VERSION}`;
 const MODELOS = 'encuadre-modelos-v1'; // no depende de VERSION: no se vuelven a bajar
 
@@ -35,6 +35,7 @@ const ARCHIVOS_APP = [
   'js/detector_trabajador.js',
   'js/dibujo.js',
   'js/encuadre.js',
+  'js/equipo.js',
   'js/galeria.js',
   'js/escena.js',
   'js/gestos.js',

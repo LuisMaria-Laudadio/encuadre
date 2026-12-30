@@ -1,6 +1,7 @@
 // Tests del motor de encuadre de escenas con imágenes sintéticas.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { parejaDe, puntaDe } from '../js/escena.js';
 import { mapaSaliencia, reforzarConObjetos, detectarHorizonte, buscarEncuadre, buscarEstilos, consejoEscena, iou, costoZoom, ladoFoco, FOCO_MAX,
 } from '../js/escena.js';
 
@@ -60,7 +61,7 @@ test('el foco nunca toma casi toda la pantalla, y con el foco ya puesto no propo
   reforzarConObjetos(sal, objetos);
   const desde = (vista) => { const r = buscarEstilos({ sal, objetos, zoomMax: 3, vista }), foco = r.estilos.recomendado; return { foco, k: consejoEscena({ resultado: r, sugerido: foco, vista, horizonte: null }) }; };
   const { foco, k } = desde({ x: 0, y: 0, w: 1, h: 1 });
-  assert.ok(foco.caja.w <= FOCO_MAX.objeto + 1e-6, `ocupa ${foco.caja.w}`);
+  assert.ok(foco.caja.w <= 0.7 + 1e-6, `ocupa ${foco.caja.w}`);
   assert.equal(k.mostrarSugerencia, true);
   assert.equal(desde(foco.caja).k.listo, true);
 });
@@ -161,7 +162,7 @@ test('los avisos del motor se marcan (la app los muestra en vez de "Listo")', ()
   assert.equal(k.aviso, 'torcido');
 });
 
-test('algo reconocido que no entra en el foco: se abre lo justo para no partirlo, sin tomar toda la pantalla', () => {
+test('algo reconocido que no entra en el foco: se abre lo justo para no partirlo', () => {
   const ver = (o) => {
     const sal = mapaSaliencia(imagen({ rects: [{ ...o, c: [200, 40, 40] }] }), W, H), objetos = [{ score: 0.8, categoria: 'bird', ...o }];
     reforzarConObjetos(sal, objetos);
@@ -169,7 +170,9 @@ test('algo reconocido que no entra en el foco: se abre lo justo para no partirlo
   };
   const o = { x: 0.2, y: 0.25, w: 0.66, h: 0.5 }, c = ver(o);
   assert.ok(c.x <= o.x + 0.02 && c.x + c.w >= o.x + o.w - 0.02, JSON.stringify(c));
-  assert.ok(ver({ x: 0.02, y: 0.05, w: 0.95, h: 0.9 }).w <= 0.72 + 1e-6);
+  assert.ok(c.w <= 0.86 + 1e-6, `se abrió de más: ${c.w}`);
+  const llena = { x: 0.06, y: 0.2, w: 0.88, h: 0.6 }, t = ver(llena); // una taza que ocupa todo el ancho: con el asa
+  assert.ok(t.x <= llena.x + 0.03 && t.x + t.w >= llena.x + llena.w - 0.03, JSON.stringify(t));
 });
 
 test('el protagonista manda sobre algo más chico que quedaría más prolijo', () => {
@@ -201,7 +204,24 @@ test('algo grande y cercano se abre y queda al medio; algo chico sigue con el cu
     return buscarEstilos({ sal: mapaSaliencia(px, W, H), objetos: [], horizonte: null, zoomMax: 2.88, afuera: 0 }).estilos.recomendado.caja;
   };
   const g = ver({ x: 0.08, y: 0.1, w: 0.84, h: 0.8 });
-  assert.ok(g.w >= 0.6 && g.w <= 0.72 + 1e-6, `grande: ${JSON.stringify(g)}`);
+  assert.ok(g.w >= 0.6 && g.w <= 0.78 + 1e-6, `grande: ${JSON.stringify(g)}`);
   assert.ok(Math.abs(g.x + g.w / 2 - 0.5) < 0.09 && Math.abs(g.y + g.h / 2 - 0.5) < 0.12, `corrido: ${JSON.stringify(g)}`);
   assert.ok(ver({ x: 0.4, y: 0.4, w: 0.25, h: 0.25 }).w <= 0.54 + 1e-6);
+});
+
+test('dos cosas que van juntas son un solo tema: entran las dos', () => {
+  const a = { x: 0.12, y: 0.2, w: 0.3, h: 0.24 }, b = { x: 0.52, y: 0.5, w: 0.32, h: 0.26 };
+  const sal = mapaSaliencia(imagen({ rects: [{ ...a, c: [90, 50, 30] }, { ...b, c: [220, 190, 40] }] }), W, H);
+  const objetos = [{ ...a, score: 0.75, categoria: 'cake' }, { ...b, score: 0.7, categoria: 'cup' }];
+  reforzarConObjetos(sal, objetos);
+  const r = buscarEstilos({ sal, objetos, zoomMax: 2.88, afuera: 0 }), c = r.estilos.recomendado.caja;
+  assert.equal(parejaDe(r.datos).miembros.length, 2);
+  for (const o of [a, b]) assert.ok(o.x >= c.x - 0.01 && o.y >= c.y - 0.01 && o.x + o.w <= c.x + c.w + 0.01 && o.y + o.h <= c.y + c.h + 0.01, JSON.stringify(c));
+  // Una cosita del fondo no hace pareja.
+  assert.equal(parejaDe({ tipo: 'objeto', objetos: [{ ...a, score: 0.75, imp: 1, categoria: 'cake' }, { x: 0.9, y: 0.05, w: 0.05, h: 0.05, score: 0.6, imp: 0.3, categoria: 'cup' }] }), null);
+});
+
+test('una ladera que sube hasta el borde no es una torre', () => {
+  const n = 64, masa = { x: 0.05, y: 0.15, w: 0.85, h: 0.6 }, cielo = Float32Array.from({ length: n }, (_, i) => Math.min(0.5, 0.15 + i * 0.012));
+  assert.equal(puntaDe(cielo, masa).torre, false);
 });

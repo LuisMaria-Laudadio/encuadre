@@ -227,8 +227,9 @@ export function dibujarFecha(ctx, w, h, f) {
 }
 
 // Marcos. `crear(w, h)` devuelve un canvas (DOM u Offscreen).
-// papel: borde claro con una franja abajo con la marca y los datos de la toma.
-// fino: borde blanco parejo. negro: borde negro con los datos chicos abajo.
+// papel: borde claro con una franja abajo que dice con qué se sacó la foto.
+// fino: borde blanco parejo. negro: lo mismo que papel, en negro y más angosto.
+// datos: { telefono, camara, fecha } (telefono puede faltar: queda la marca).
 export function enmarcar(src, datos, crear, estilo = 'papel') {
   const w = src.width, h = src.height;
   if (estilo === 'fino') {
@@ -238,35 +239,30 @@ export function enmarcar(src, datos, crear, estilo = 'papel') {
     g.drawImage(src, b, b);
     return c;
   }
-  const oscuro = estilo === 'negro';
-  const borde = Math.round(w * (oscuro ? 0.035 : 0.045)), abajo = Math.round(w * (oscuro ? 0.11 : 0.17));
+  const oscuro = estilo === 'negro', { telefono = '', camara = '', fecha = '' } = datos || {};
+  const borde = Math.round(w * (oscuro ? 0.035 : 0.045)), abajo = Math.round(w * (oscuro ? 0.15 : 0.19));
   const c = crear(w + 2 * borde, h + borde + abajo);
   const g = c.getContext('2d');
   g.fillStyle = oscuro ? '#0b0b0b' : '#f6f3ec';
   g.fillRect(0, 0, c.width, c.height);
   g.drawImage(src, borde, borde);
   g.textBaseline = 'alphabetic';
-  if (oscuro) {
-    const base = h + borde + abajo * 0.6;
-    g.fillStyle = '#f2f2f2';
-    g.font = `600 ${Math.round(abajo * 0.2)}px system-ui, -apple-system, sans-serif`;
-    g.textAlign = 'left';
-    g.fillText('ENCUADRE', borde, base);
-    g.fillStyle = '#8e8e93';
-    g.font = `500 ${Math.round(abajo * 0.18)}px system-ui, -apple-system, sans-serif`;
-    g.textAlign = 'right';
-    g.fillText(datos, w + borde, base);
-    return c;
-  }
-  const base = h + borde + abajo * 0.58;
-  g.fillStyle = '#1d1c1a';
-  g.font = `italic 400 ${Math.round(abajo * 0.3)}px ui-serif, "New York", Georgia, serif`;
   g.textAlign = 'left';
-  g.fillText('encuadre', borde, base);
-  g.fillStyle = '#8a857c';
-  g.font = `500 ${Math.round(abajo * 0.14)}px system-ui, -apple-system, sans-serif`;
-  g.textAlign = 'right';
-  g.fillText(datos, w + borde, base);
+  const tinta = oscuro ? '#f2f2f2' : '#1d1c1a', suave = oscuro ? '#8e8e93' : '#8a857c', familia = 'system-ui, -apple-system, sans-serif';
+  // Cada renglón: pedazos [texto, peso]. Si no entra en el ancho, se achica.
+  const renglon = (partes, alto, color, y) => {
+    const letra = (t, peso) => { g.font = `${peso} ${t}px ${familia}`; };
+    const ancho = (t) => partes.reduce((s, [x, peso]) => { letra(t, peso); return s + g.measureText(x).width; }, 0);
+    let t = Math.max(1, Math.round(alto));
+    const a = ancho(t);
+    if (a > w) t = Math.max(1, Math.floor((t * w) / a));
+    g.fillStyle = color;
+    let x = borde + (w - ancho(t)) / 2;
+    for (const [txt, peso] of partes) { letra(t, peso); g.fillText(txt, x, y); x += g.measureText(txt).width; }
+  };
+  const y0 = h + borde;
+  renglon(telefono ? [['Shot on ', 400], [telefono, 700]] : [['encuadre', 600]], abajo * 0.25, tinta, y0 + abajo * 0.47);
+  renglon([[[camara, fecha].filter(Boolean).join('   ·   '), 500]], abajo * 0.135, suave, y0 + abajo * 0.73);
   return c;
 }
 

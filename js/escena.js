@@ -751,9 +751,10 @@ export function puntaDe(cielo, masa) {
   let i0 = k, i1 = k;
   while (i0 > 0 && cielo[i0 - 1] < cielo[k] + 0.12) i0--;
   while (i1 < n - 1 && cielo[i1 + 1] < cielo[k] + 0.12) i1++;
-  const torre = (i1 - i0 + 1) / n <= 0.36;
+  // (con cielo a los dos lados: una ladera que sube hasta el borde no es una torre).
+  const torre = (i1 - i0 + 1) / n <= 0.36 && i0 > 0 && i1 < n - 1;
   // Pegada al borde de arriba solo cuenta si es una torre: si no, no hay cielo.
-  return cielo[k] < 0.012 && !(torre && i0 > 0 && i1 < n - 1) ? null : { x: (k + 0.5) / n, y: cielo[k], torre, base: a.y + a.h };
+  return cielo[k] < 0.012 && !torre ? null : { x: (k + 0.5) / n, y: cielo[k], torre, base: a.y + a.h };
 }
 
 export function tipoEscena(datos) {
@@ -829,7 +830,7 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
 
   // Qué parte de lo que importa de la escena queda adentro.
   const contenido = datos.energia ? sumaRect(datos.energia, c.x, c.y, c.x + c.w, c.y + c.h) / (datos.energia.total || 1) : 1;
-  let grupo = null, principal = null, varios = null;
+  let grupo = null, principal = null, varios = null, pareja = null;
   if (objetos.length) {
     principal = objetos[0];
     // El grupo: lo que entra entero y pesa algo al lado del principal (una
@@ -840,6 +841,8 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
     const dentro = objetos.filter((o) => fr(o) >= 0.9 && (o === principal || (o.imp >= 0.6 * principal.imp && cerca(o) && !dudoso(o) && !o.mancha === !principal.mancha)));
     // Una manada va entera: los de la misma clase, aunque estén más lejos.
     if (principal.score >= 0.5) for (const o of objetos) if (o !== principal && o.vivo && o.categoria === principal.categoria && o.categoria !== 'person' && o.score >= 0.5 && !dentro.includes(o)) dentro.push(o);
+    pareja = estilo === ESTILOS.recomendado ? parejaDe(datos) : null;
+    if (pareja) for (const o of pareja.miembros) if (!dentro.includes(o)) dentro.push(o);
     const miembros = dentro.length ? dentro : [principal];
     const caja = miembros.reduce((u, o) => {
       const x = Math.min(u.x, o.x), y = Math.min(u.y, o.y);
@@ -870,6 +873,8 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
       partes.sujeto = cabezas ? limitar(1 - 3 * (1 - Math.min(fr(cabeza), costados))) : Math.min(fr(principal) + 0.6, fr(cabeza) * limitar(visible / 0.45));
     } else if (principal.masa && datos.tipo === 'paisaje') partes.sujeto = limitar(contenido / 0.8);
     else partes.sujeto = principal.amplia ? Math.min(fr(principal), 0.2 + 0.8 * limitar(fr(principal.amplia) / 0.97)) : fr(principal);
+    // De dos cosas que van juntas, manda la que peor queda (algo menos que el principal).
+    if (pareja) partes.sujeto = Math.min(partes.sujeto, 0.3 + 0.7 * Math.min(...pareja.miembros.map(fr)));
     // Cortar a alguien por la mitad es lo peor; cortar un objeto, un poco menos.
     let peor = 0;
     for (const o of objetos) {
@@ -925,12 +930,12 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
   // tercio parece un error y no una elección.
   const desborda = estilo === ESTILOS.recomendado && tipo === 'objeto' && principal && principal.masa && Math.max(principal.w, principal.h) > 1.05 * c.w;
   // (su punto: entre lo que más llama la atención y el centro de la cosa).
-  const punto = desborda ? [(grupo.punto[0] + principal.x + principal.w / 2) / 2, (grupo.punto[1] + principal.y + principal.h / 2) / 2] : grupo.punto;
+  const punto = pareja ? [pareja.x + pareja.w / 2, pareja.y + pareja.h / 2] : desborda ? [(grupo.punto[0] + principal.x + principal.w / 2) / 2, (grupo.punto[1] + principal.y + principal.h / 2) / 2] : grupo.punto;
   const u = (punto[0] - c.x) / c.w, v = (punto[1] - c.y) / c.h;
   // Un grupo va al medio, con los ojos en el tercio de arriba o, si entran de
   // cuerpo entero, con el mismo aire arriba que abajo.
   const vEntero = varios && varios.h <= c.h ? (varios.ojos - varios.y + (c.h - varios.h) / 2) / c.h : 1 / 3;
-  const puntos = desborda ? PUNTOS_LLENO : varios ? [[0.5, varios.h <= c.h ? vEntero : 1 / 3, 1]] : estilo.puntos || (datos.tipo === 'persona' ? PUNTOS_PERSONA : grupo.vivo ? PUNTOS_VIVO : PUNTOS_OBJETO);
+  const puntos = desborda ? PUNTOS_LLENO : pareja ? PUNTOS_CENTRO : varios ? [[0.5, varios.h <= c.h ? vEntero : 1 / 3, 1]] : estilo.puntos || (datos.tipo === 'persona' ? PUNTOS_PERSONA : grupo.vivo ? PUNTOS_VIVO : PUNTOS_OBJETO);
   if (u < 0 || u > 1 || v < 0 || v > 1) partes.ubicacion = 0;
   else {
     let m = 0;
@@ -1037,6 +1042,11 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
       suma += 2.5 * partes.contenido; pesos += 2.5;
       if (!principal || !principal.masa) contexto = 0.4 + 0.6 * limitar(contenido / 0.35);
     }
+    // Afuera o sobre una mesa, lo que acompaña (el café al lado de la torta) también cuenta.
+    else if (tipo === 'objeto' && principal && !principal.masa && !datos.interior) {
+      partes.contenido = limitar(contenido / 0.7);
+      suma += 1.5 * partes.contenido; pesos += 1.5;
+    }
     // Que el filo del cuadro no pase por el medio de cosas que llaman la atención.
     partes.filo = 1 - limitar(energiaEnFilo(c, datos.energia) / 0.25);
     const pf = tipo === 'paisaje' ? 1.5 : 2.5;
@@ -1093,6 +1103,29 @@ export function grupoDe(datos) {
     datos.grupo = { ...unir([...gente, ...cabezas]), cabezas: unir(cabezas), ojos: ojos.reduce((a, b) => a + b) / ojos.length, gente };
   }
   return datos.grupo;
+}
+
+// Dos o tres cosas que van juntas (la torta y el café, dos barcos) son un solo
+// tema: { x, y, w, h, miembros }. Cuentan las reconocidas de un tamaño
+// parecido al del principal; adentro, además, tienen que estar cerca. null si
+// hay una sola, o si juntas no entran en un cuadro.
+export function parejaDe(datos) {
+  const p = datos.objetos[0];
+  if (!p || p.masa || p.mancha || datos.tipo === 'persona') return null;
+  if (datos.parejaDe === p) return datos.pareja;
+  datos.parejaDe = p; datos.pareja = null;
+  let u = { x: p.x, y: p.y, w: p.w, h: p.h };
+  const miembros = [p], lejos = (o) => Math.hypot(Math.max(0, Math.max(o.x, u.x) - Math.min(o.x + o.w, u.x + u.w)), Math.max(0, Math.max(o.y, u.y) - Math.min(o.y + o.h, u.y + u.h)));
+  for (const o of datos.objetos.slice(1)) {
+    if (miembros.length >= 3) break;
+    if (o.mancha || o.score < 0.45 || FONDOS.has(o.categoria) || o.imp < 0.4 * p.imp || area(o) < 0.2 * area(p) || area(interseccion(o, u)) > 0.6 * area(o)) continue;
+    if (lejos(o) > (datos.interior ? 0.12 : 0.3)) continue;
+    const x = Math.min(u.x, o.x), y = Math.min(u.y, o.y), v = { x, y, w: Math.max(u.x + u.w, o.x + o.w) - x, h: Math.max(u.y + u.h, o.y + o.h) - y };
+    if (Math.max(v.w, v.h) > 0.98) continue;
+    u = v; miembros.push(o);
+  }
+  if (miembros.length > 1) datos.pareja = { ...u, miembros };
+  return datos.pareja;
 }
 
 // Lado del cuadro para un grupo: que entren todos de costado a costado, y de
@@ -1159,19 +1192,25 @@ function cabezasDe(datos) {
   return caja;
 }
 
-// Si ni el mejor cuadro chico es bueno (algo grande y cercano, que ahí sale
-// partido), se prueba uno más abierto, y se elige solo si mejora de verdad.
-const FLOJO = 62;
+// El tamaño lo decide la foto: además del cuadro chico se prueban otros más
+// abiertos y queda el que da la mejor foto (la cosa entera, con aire). Abrir
+// cuesta: si dan casi igual, gana el más chico. En un paisaje cuesta menos,
+// porque lo que hay alrededor es parte de la foto.
+export const ABIERTOS = [0.62, 0.7, 0.78, 0.86, 0.94];
+const COSTO_ABRIR = { objeto: 30, paisaje: 24 };
 export function buscar(datos, estilo, opciones = {}) {
   const m = buscarCon(datos, estilo, opciones);
-  if (estilo !== ESTILOS.recomendado || datos.tipo === 'persona' || !m || m.total >= FLOJO || !datos.objetos.length) return m;
+  if (estilo !== ESTILOS.recomendado || datos.tipo === 'persona' || !m || !datos.objetos.length) return m;
+  const costo = COSTO_ABRIR[datos.tipo] || COSTO_ABRIR.objeto, neto = (r) => r.total - costo * (r.caja.w - m.caja.w);
   let mejor = m;
-  // En un paisaje cuesta más abrirse: el foco tiene que seguir siendo una elección.
-  for (const [lado, pide] of datos.tipo === 'paisaje' ? [[FOCO_TORRE, 8], [FOCO_CARAS, 10]] : [[0.62, 6], [FOCO_CARAS, 6]]) {
-    if (lado < m.caja.w + 0.03) continue;
+  // Casi la foto entera, solo para no partir algo reconocido (una taza con su
+  // asa, la torta y el café): lo que desborda igual (un caracol, un montón de
+  // lentejas) queda mejor un poco cerrado.
+  const p = datos.objetos[0], hasta = (p.masa && !(datos.punta && datos.punta.torre)) || p.mancha ? 0.78 : 0.94;
+  for (const lado of ABIERTOS) {
+    if (lado < m.caja.w + 0.03 || lado > hasta) continue;
     const a = buscarCon(datos, estilo, { ...opciones, abierto: lado });
-    if (a && a.total >= mejor.total + pide) mejor = a;
-    if (mejor !== m && datos.tipo === 'paisaje') break; // con lo mínimo que lo arregla, alcanza
+    if (a && neto(a) > neto(mejor) + 1) mejor = a;
   }
   return mejor;
 }

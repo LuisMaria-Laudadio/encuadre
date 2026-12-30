@@ -15,6 +15,7 @@ import {
 } from './presets.js';
 import { revelarImagen, tomar, liberar, girar } from './revelado.js';
 import { cuartosDeGiro } from './captura.js';
+import { IPHONES, posibles, telefono, lentesDe, lenteDe, textoCamara } from './equipo.js';
 import { abrirGaleria, nuevoId, unir, pendientes, nombresUnicos, conFecha, pedirPersistencia } from './galeria.js';
 import { NOMBRES, ESTILOS } from './escena.js';
 import { opcionesEncuadre, proximaOpcion, seRepite, nombrarToma, textoToma } from './opciones.js';
@@ -282,6 +283,7 @@ async function iniciarCamara() {
   if (gen !== generacion) { nuevo.getTracks().forEach((t) => t.stop()); return; }
   flujo = nuevo;
   prepararPista(flujo.getVideoTracks()[0]);
+  mirarEquipo();
   video.srcObject = flujo;
   vigilarTamano(video);
   await reproducir(video);
@@ -1593,6 +1595,7 @@ async function disparar() {
     flash.classList.remove('on'); void flash.offsetWidth; flash.classList.add('on');
     const fijado = fijar.fase === 'fijado' ? fijar.pedido : null;
     const info = { estilo: estado.modo === 'escena' ? ESTILOS[estado.estilo].nombre : PLANOS.find(([id]) => id === estado.plano)[1], zoom, fecha: new Date() };
+    info.camara = !video ? null : { optico: optico.actual, lente: lenteDe({ frontal, optico: optico.actual, varias: !!optico.rango && optico.rango.min < 0.99, nombre: pista ? pista.label : '', modelo: miTelefono() }) };
     if (cuartos) info.nivel = null; // el nivel es del teléfono parado
     const foto = { presetId: estado.presetId, ajustes: {}, efectos: efectosDe(presetElegido()), marco: 'ninguno', version: 0, nombre: nombreArchivo(), miniaturas: null, info };
     let alta = null;
@@ -1717,9 +1720,37 @@ async function esperarQuietud() {
   } finally { b.classList.remove('esperando'); }
 }
 
+// Con qué se sacó: lo que quedó anotado en la foto. El teléfono se puede
+// corregir en Marcos, y vale para todas las fotos sacadas con esta app.
 function textoMarco(f) {
-  const p = PRESETS.find((x) => x.id === f.presetId);
-  return [f.info.estilo, f.info.zoom > 1.05 ? formatoZoom(f.info.zoom) : null, p && p.id !== 'natural' ? p.nombre : null, textoFecha(f.info.fecha)].filter(Boolean).join('  ·  ');
+  const { camara, zoom, fecha } = f.info;
+  if (camara === null) return { fecha: textoFecha(fecha) }; // una imagen, no una foto de este teléfono
+  if (!camara) return { telefono: miTelefono(), fecha: textoFecha(fecha) }; // de antes de anotar la lente
+  const z = zoom / (camara.optico || 1);
+  return { telefono: miTelefono(), camara: textoCamara(camara.lente, miTelefono()) + (z > 1.05 ? `  ${formatoZoom(z)}` : ''), fecha: textoFecha(fecha) };
+}
+
+const conNombre = (f) => f.marco === 'papel' || f.marco === 'negro';
+const CLAVE_TELEFONO = 'encuadre.telefono';
+const equipo = { lentes: null, modelo: '', elegido: '' };
+try { equipo.elegido = localStorage.getItem(CLAVE_TELEFONO) || ''; } catch { /* sin storage */ }
+const pantallaPropia = () => ({ ancho: screen.width, alto: screen.height, densidad: window.devicePixelRatio || 1 });
+const miTelefono = () => telefono({ agente: navigator.userAgent, modelo: equipo.modelo, pantalla: pantallaPropia(), ...equipo });
+// Los nombres de las cámaras recién se ven con el permiso dado.
+async function mirarEquipo() {
+  try {
+    const d = await navigator.mediaDevices.enumerateDevices();
+    equipo.lentes = lentesDe(d.filter((x) => x.kind === 'videoinput').map((x) => x.label));
+    const ua = navigator.userAgentData;
+    if (ua && ua.getHighEntropyValues) equipo.modelo = (await ua.getHighEntropyValues(['model'])).model || '';
+  } catch { /* queda lo que se deduce por la pantalla */ }
+}
+function elegirTelefono(nombre) {
+  equipo.elegido = nombre;
+  try { localStorage.setItem(CLAVE_TELEFONO, nombre); } catch { /* sin storage */ }
+  // Las que tienen un marco con texto se vuelven a revelar: la abierta ya, las otras al mostrarlas.
+  for (const f of fotos) if (conNombre(f) && f !== fotos[fotoActual]) { f.version++; f.blob = null; f.guardada = false; }
+  retocar({}, false);
 }
 
 // El look Auto se arma con los ajustes que eligió lookAuto para esa foto.
@@ -2141,6 +2172,12 @@ function pintarVisor() {
     d.setAttribute('aria-label', rotuloEditor(f));
   } else {
     $('visorMarcos').innerHTML = MARCOS.map((m) => `<button type="button" class="marco" data-marco="${m.id}" aria-pressed="${m.id === f.marco}"><i></i>${m.nombre}</button>`).join('');
+    // Safari no dice qué iPhone es: se propone el más probable y se puede corregir.
+    if (conNombre(f) && f.info.camara !== null && /iPhone/.test(navigator.userAgent)) {
+      const mio = miTelefono(), primero = posibles(pantallaPropia(), equipo.lentes).map((m) => m.nombre);
+      const nombres = [...new Set([mio, ...primero, ...IPHONES.map((m) => m.nombre)])];
+      $('visorMarcos').insertAdjacentHTML('beforeend', `<label class="telefono">Tu teléfono <select id="visorTelefono">${nombres.map((n) => `<option${n === mio ? ' selected' : ''}>${n}</option>`).join('')}</select></label>`);
+    }
   }
 }
 
@@ -2425,6 +2462,7 @@ function armarControles() {
   $('visorDeslizador').addEventListener('input', () => moverDeslizador(false));
   $('visorDeslizador').addEventListener('change', () => moverDeslizador(true));
   $('visorMarcos').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) retocar({ marco: b.dataset.marco }); });
+  $('visorMarcos').addEventListener('change', (e) => { if (e.target.id === 'visorTelefono') elegirTelefono(e.target.value); });
   $('visorRestablecer').addEventListener('click', () => {
     const f = fotos[fotoActual];
     retocar({ ajustes: {}, efectos: efectosDe(lookDe(f)), marco: 'ninguno' });
