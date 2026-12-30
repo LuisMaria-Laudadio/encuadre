@@ -1,7 +1,7 @@
 // Tests del motor de encuadre de escenas con imágenes sintéticas.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parejaDe, puntaDe } from '../js/escena.js';
+import { parejaDe, puntaDe, lineasRectas } from '../js/escena.js';
 import { mapaSaliencia, reforzarConObjetos, detectarHorizonte, buscarEncuadre, buscarEstilos, consejoEscena, iou, costoZoom, ladoFoco, FOCO_MAX,
 } from '../js/escena.js';
 
@@ -249,4 +249,34 @@ test('el reloj de una torre no es el tema ni convierte la foto en un interior', 
   assert.equal(r.datos.interior, false);
   assert.ok(r.objetos.every((o) => o.categoria !== 'clock'));
   assert.ok(r.estilos.recomendado.caja.w >= 0.5 - 1e-6 && r.estilos.recomendado.caja.y <= torre.y + 0.01, JSON.stringify(r.estilos.recomendado.caja));
+});
+
+test('auto de cerca con gente chiquita atrás: el tema es el auto, no la persona', () => {
+  const auto = { x: 0, y: 0.34, w: 0.99, h: 0.6 }, alguien = { x: 0.19, y: 0.11, w: 0.17, h: 0.33 };
+  const ver = (score, categoria = 'car') => {
+    const sal = mapaSaliencia(imagen({ rects: [{ ...alguien, c: [200, 190, 160] }, { ...auto, c: [200, 30, 30] }] }), W, H);
+    const objetos = [{ ...alguien, score: 0.87, categoria: 'person' }, { ...auto, score, categoria }];
+    reforzarConObjetos(sal, objetos);
+    return buscarEstilos({ sal, objetos, zoomMax: 2.88, afuera: 0 });
+  };
+  for (const [score, categoria] of [[0.7, 'car'], [0.5, 'truck']]) {
+    const r = ver(score, categoria);
+    assert.equal(r.datos.tipo, 'objeto');
+    assert.equal(r.objetos[0].categoria, categoria);
+    assert.ok(r.estilos.recomendado.caja.w > 0.9, JSON.stringify(r.estilos.recomendado.caja));
+  }
+});
+
+test('edificio: las ventanas y cornisas lo delatan, y no se corta el costado; un cerro no es edificio', () => {
+  const rects = [{ x: 0.12, y: 0.25, w: 0.72, h: 0.6, c: [170, 90, 60] }];
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 3; j++) rects.push({ x: 0.17 + i * 0.17, y: 0.3 + j * 0.18, w: 0.09, h: 0.13, c: [35, 35, 45] });
+  const mirar = (px) => {
+    const sal = mapaSaliencia(px, W, H);
+    return buscarEstilos({ sal, objetos: [], horizonte: { y: 0.85, pendiente: 0, angulo: 0, fuerza: 1, cobertura: 0.6 }, zoomMax: 2.88, afuera: 0 });
+  };
+  const r = mirar(imagen({ horizonte: 0.85, rects })), c = r.estilos.recomendado.caja;
+  assert.equal(r.datos.edificio, true);
+  assert.ok(c.x <= 0.13 && c.x + c.w >= 0.83, JSON.stringify(c));
+  const l = lineasRectas(Float32Array.from({ length: W * H }, (_, i) => ((i / W) | 0) / H > 0.35 + 0.8 * Math.abs((i % W) / W - 0.5) ? 0.3 : 0.8), W, H);
+  assert.ok(l.paradas + l.acostadas < 5, JSON.stringify([l.paradas, l.acostadas]));
 });

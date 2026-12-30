@@ -337,6 +337,46 @@ export function reforzarConObjetos(sal, objetos) {
 }
 
 // Imagen integral para sumar rectángulos de un mapa en O(1).
+// Cuántas líneas rectas largas hay, paradas y acostadas: ventanas, cornisas,
+// columnas y esquinas las tienen; un cerro, un árbol o una flor, casi no.
+export function lineasRectas(L, w, h, cielo = null) {
+  const gx = new Float32Array(w * h), gy = new Float32Array(w * h);
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    if (cielo && y / h < cielo[x] - 0.02) continue;
+    const i = y * w + x;
+    gx[i] = L[i + 1] - L[i - 1] + 0.5 * (L[i + 1 - w] - L[i - 1 - w] + L[i + 1 + w] - L[i - 1 + w]);
+    gy[i] = L[i + w] - L[i - w] + 0.5 * (L[i + w - 1] - L[i - w - 1] + L[i + w + 1] - L[i - w + 1]);
+  }
+  const largo = Math.round(0.11 * Math.max(w, h)), mapa = new Float32Array(w * h);
+  // Sigue el borde celda a celda; puede correrse una de costado cada cuatro,
+  // siempre para el mismo lado (una pared en perspectiva, no una curva).
+  const contar = (g, o, P, Q, dp, dq) => {
+    const usado = new Uint8Array(w * h);
+    const sigue = (p, q, s) => {
+      if (p < 1 || p >= P - 1 || q >= Q - 1) return false;
+      const i = p * dp + q * dq;
+      return !usado[i] && g[i] * s > 0.1 && Math.abs(o[i]) < 0.45 * Math.abs(g[i]);
+    };
+    let n = 0;
+    for (let p = 1; p < P - 1; p++) for (let q = 1; q < Q - 1; q++) {
+      const s = Math.sign(g[p * dp + q * dq]);
+      if (!s || !sigue(p, q, s)) continue;
+      const tramo = [p * dp + q * dq];
+      let a = p, b = q, lado = 0, rectas = 3;
+      for (;;) {
+        if (sigue(a, b + 1, s)) rectas++;
+        else if (rectas >= 3 && lado >= 0 && sigue(a + 1, b + 1, s)) { a++; lado = 1; rectas = 0; }
+        else if (rectas >= 3 && lado <= 0 && sigue(a - 1, b + 1, s)) { a--; lado = -1; rectas = 0; }
+        else break;
+        tramo.push(a * dp + ++b * dq);
+      }
+      if (tramo.length >= largo) { n++; for (const i of tramo) usado[i] = mapa[i] = 1; }
+    }
+    return n;
+  };
+  return { paradas: contar(gx, gy, w, h, 1, w), acostadas: contar(gy, gx, h, w, w, 1), mapa };
+}
+
 export function integral({ mapa, w, h }) {
   const I = new Float64Array((w + 1) * (h + 1));
   for (let y = 0; y < h; y++) {
@@ -497,7 +537,7 @@ function prepararObjetos(objetos, fig = null, interior = false) {
       if (o.cara) return true;
       if (VIVIENTES.has(o.categoria)) return o.score >= 0.35;
       if (o.score >= 0.7) return true; // de cerca llena la foto, y es el tema
-      if (LLENAN.has(o.categoria) && o.score >= 0.5) return true;
+      if (vehiculoCerca(o) || (LLENAN.has(o.categoria) && o.score >= 0.5)) return true;
       if (o.score >= 0.55) return area(o) <= 0.4;
       return o.score >= 0.3 && area(o) <= 0.15 && !FONDOS.has(o.categoria) && fig && picoEn(fig, o) >= 0.35 * fig.pico;
     })
@@ -521,6 +561,12 @@ function prepararObjetos(objetos, fig = null, interior = false) {
       return { ...o, score, vivo, imp: score * area(o) ** 0.3 * peso };
     })
     .sort((a, b) => b.imp - a.imp);
+  // Gente chiquita atrás o adentro de un auto que llena la foto: el tema es el auto.
+  const auto = lista.find(vehiculoCerca);
+  if (auto) {
+    for (const o of lista) if (o.categoria === 'person' && area(o) < 0.15 * area(auto)) o.imp = Math.min(o.imp, 0.5 * auto.imp);
+    lista.sort((a, b) => b.imp - a.imp);
+  }
   const max = lista.length ? lista[0].imp : 0;
   return lista.filter((o) => o.imp >= 0.15 * max);
 }
@@ -674,7 +720,12 @@ export const ESTILOS = {
 // en un borde.
 // Una persona que llena la foto se detecta con menos confianza (le falta cuerpo), pero es el tema.
 const personaCerca = (o) => o.categoria === 'person' && o.score >= 0.4 && area(o) >= 0.2;
-const esFirme = (o) => personaCerca(o) || o.score >= (area(o) < 0.015 ? 0.65 : o.vivo ? 0.5 : 0.55) && !FONDOS.has(o.categoria) && !(tocaBorde(o) && area(o) < 0.2);
+// Un vehículo que ocupa buena parte de la foto es el tema aunque el detector
+// dude entre auto y camioneta.
+// ("Avión" y "barco" los inventa más: ahí se le pide más confianza.)
+const VEHICULOS = { car: 0.45, truck: 0.45, bus: 0.45, train: 0.45, motorcycle: 0.45, airplane: 0.62, boat: 0.62 };
+const vehiculoCerca = (o) => o.score >= (VEHICULOS[o.categoria] || 2) && area(o) >= 0.3;
+const esFirme = (o) => personaCerca(o) || vehiculoCerca(o) || o.score >= (area(o) < 0.015 ? 0.65 : o.vivo ? 0.5 : 0.55) && !FONDOS.has(o.categoria) && !(tocaBorde(o) && area(o) < 0.2);
 // Masa repartida por casi todo el cuadro y con huecos: una habitación, no una cosa.
 const desparramada = (m) => !m.entera && (m.llenado < 0.45 || (m.w > 0.7 && m.h > 0.55 && m.llenado < 0.55));
 // Una detección no muy segura que es un pedazo de algo más grande y compacto
@@ -729,6 +780,12 @@ export function prepararDatos({ sal, objetos = [], horizonte = null, anchoCampo 
     confianza: detectados.length ? 1 : confianza,
   };
   if (objs.length && objs[0].masa && !interior) {
+    const l = lineasRectas(sal.luma, sal.w, sal.h, sal.cielo);
+    const todas = l.paradas + l.acostadas;
+    // Las paradas mandan: el agua, los surcos y las capas de un cerro son casi todas acostadas.
+    datos.edificio = l.paradas >= 20 || (l.paradas >= 13 && todas >= 25) || (l.paradas >= 5 && todas >= 42);
+    // La fachada está donde están las líneas, aunque una parte quede en sombra.
+    if (datos.edificio) datos.fachada = integral({ mapa: l.mapa, w: sal.w, h: sal.h });
     const m = objs[0], p = datos.punta = puntaDe(sal.cielo, m);
     // La punta es fina y la masa no la ve: una torre llega hasta ella.
     if (p && p.torre && p.y < m.y) {
@@ -836,7 +893,8 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
   const fr = (o) => area(interseccion(o, c)) / (area(o) || 1);
 
   // Qué parte de lo que importa de la escena queda adentro.
-  const contenido = datos.energia ? sumaRect(datos.energia, c.x, c.y, c.x + c.w, c.y + c.h) / (datos.energia.total || 1) : 1;
+  const parte = (i) => sumaRect(i, c.x, c.y, c.x + c.w, c.y + c.h) / (i.total || 1);
+  const contenido = !datos.energia ? 1 : datos.fachada ? 0.5 * (parte(datos.energia) + parte(datos.fachada)) : parte(datos.energia);
   let grupo = null, principal = null, varios = null, pareja = null;
   if (objetos.length) {
     principal = objetos[0];
@@ -878,7 +936,7 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
       const visible = Math.max(0, Math.min(c.y + c.h, principal.y + principal.h) - Math.max(c.y, principal.y)) / principal.h;
       // Con la cara ubicada, cortarla (o cortar la de al lado) es lo peor que puede pasar.
       partes.sujeto = cabezas ? limitar(1 - 3 * (1 - Math.min(fr(cabeza), costados))) : Math.min(fr(principal) + 0.6, fr(cabeza) * limitar(visible / 0.45));
-    } else if (principal.masa && datos.tipo === 'paisaje') partes.sujeto = limitar(contenido / 0.8);
+    } else if (principal.masa && datos.tipo === 'paisaje') partes.sujeto = limitar(contenido / (datos.edificio ? 0.88 : 0.8));
     else partes.sujeto = principal.amplia ? Math.min(fr(principal), 0.2 + 0.8 * limitar(fr(principal.amplia) / 0.97)) : fr(principal);
     // De dos cosas que van juntas, manda la que peor queda (algo menos que el principal).
     if (pareja) partes.sujeto = Math.min(partes.sujeto, 0.3 + 0.7 * Math.min(...pareja.miembros.map(fr)));
@@ -1045,7 +1103,7 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
     // Paisaje: el cuadro tiene que quedarse con lo que importa de la escena, no
     // con un pedazo (el sol sin el bote, el barrilete sin la playa).
     if (tipo === 'paisaje') {
-      partes.contenido = limitar(contenido / 0.72);
+      partes.contenido = limitar(contenido / (datos.edificio ? 0.88 : 0.72));
       suma += 2.5 * partes.contenido; pesos += 2.5;
       if (!principal || !principal.masa) contexto = 0.4 + 0.6 * limitar(contenido / 0.35);
     }
@@ -1214,7 +1272,7 @@ export function buscar(datos, estilo, opciones = {}) {
   // Casi la foto entera, solo para no partir algo reconocido (una taza con su
   // asa, la torta y el café): lo que desborda igual (un caracol, un montón de
   // lentejas) queda mejor un poco cerrado.
-  const p = datos.objetos[0], definida = p.masa && !datos.interior && ((datos.punta && datos.punta.torre) || (Math.min(p.w, p.h) < 0.7 && p.h > 0.85));
+  const p = datos.objetos[0], definida = p.masa && !datos.interior && (datos.edificio || (datos.punta && datos.punta.torre) || (Math.min(p.w, p.h) < 0.7 && p.h > 0.85));
   const hasta = p.mancha && !definida ? 0.78 : 0.94;
   for (const lado of ABIERTOS) {
     if (lado < m.caja.w + 0.03 || lado > hasta) continue;
