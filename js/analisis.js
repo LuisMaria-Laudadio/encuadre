@@ -25,10 +25,11 @@ function apoyo(caja, objetos) {
 // equivoca seguido (una abeja "pájaro", llaves "tijeras"): un nombre equivocado es peor
 // que ninguno. Un animal dudoso es "animal"; lo que casi nunca confunde pide menos.
 const FACILES = new Set(['person', 'boat', 'cup', 'chair', 'couch', 'potted plant', 'cat', 'elephant']);
+// Adentro, una taza se reconoce bien aunque dude; un bowl o un florero, no.
 function nombreSeguro(o, interior = false) {
   if (!o || o.mancha || !o.categoria) return null;
   const nombre = o.nombre || NOMBRES[o.categoria] || null;
-  if (o.score >= (FACILES.has(o.categoria) ? 0.6 : 0.72) || (interior && !o.vivo && o.score >= 0.4)) return nombre;
+  if (o.score >= (FACILES.has(o.categoria) ? 0.6 : 0.72) || (interior && o.categoria === 'cup' && o.score >= 0.4)) return nombre;
   return o.vivo && o.categoria !== 'person' && o.score >= 0.5 ? 'animal' : null;
 }
 
@@ -38,12 +39,10 @@ function sujetoDe(m, crudos = [], interior = false) {
   const s = m && m.sujeto;
   if (!s) return null;
   const p = m.principal;
-  // Adentro, una cosa chica se nombra aunque el detector dude un poco (taza,
-  // botella): lo peor que pasa es llamar "taza" a un mate.
   const nombre = p && s.miembros && s.miembros.includes(p) ? nombreSeguro(p, interior) : null;
   // Una cosa concreta: un objeto detectado (no una persona) o una mancha compacta.
   const objeto = !!p && interior && (p.mancha || !p.vivo) && s.caja.w * s.caja.h < 0.15;
-  return { caja: s.caja, nombre, objeto, sobre: p && p.categoria !== 'dining table' ? apoyo(s.caja, crudos) : null };
+  return { caja: s.caja, nombre, vivo: !!(p && p.vivo), objeto, sobre: p && p.categoria !== 'dining table' ? apoyo(s.caja, crudos) : null };
 }
 
 export function crearAnalizador() {

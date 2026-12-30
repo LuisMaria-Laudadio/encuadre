@@ -160,3 +160,23 @@ test('los avisos del motor se marcan (la app los muestra en vez de "Listo")', ()
   const k = consejoEscena({ resultado: r, sugerido: r.mejor, vista: { x: 0, y: 0, w: 1, h: 1 }, horizonte });
   assert.equal(k.aviso, 'torcido');
 });
+
+test('algo reconocido que no entra en el foco: se abre lo justo para no partirlo, sin tomar toda la pantalla', () => {
+  const ver = (o) => {
+    const sal = mapaSaliencia(imagen({ rects: [{ ...o, c: [200, 40, 40] }] }), W, H), objetos = [{ score: 0.8, categoria: 'bird', ...o }];
+    reforzarConObjetos(sal, objetos);
+    return buscarEstilos({ sal, objetos, zoomMax: 2.88, afuera: 0 }).estilos.recomendado.caja;
+  };
+  const o = { x: 0.2, y: 0.25, w: 0.66, h: 0.5 }, c = ver(o);
+  assert.ok(c.x <= o.x + 0.02 && c.x + c.w >= o.x + o.w - 0.02, JSON.stringify(c));
+  assert.ok(ver({ x: 0.02, y: 0.05, w: 0.95, h: 0.9 }).w <= 0.72 + 1e-6);
+});
+
+test('el protagonista manda sobre algo más chico que quedaría más prolijo', () => {
+  const grande = { x: 0.23, y: 0.45, w: 0.7, h: 0.46 }, chico = { x: 0.05, y: 0.57, w: 0.2, h: 0.28 };
+  const sal = mapaSaliencia(imagen({ rects: [{ ...chico, c: [170, 170, 175] }, { ...grande, c: [200, 30, 30] }] }), W, H);
+  const objetos = [{ ...chico, score: 0.63, categoria: 'car' }, { ...grande, score: 0.75, categoria: 'car' }];
+  reforzarConObjetos(sal, objetos);
+  const c = buscarEstilos({ sal, objetos, zoomMax: 2.88, afuera: 0 }).estilos.recomendado.caja;
+  assert.ok(c.x <= grande.x + 0.03 && c.x + c.w >= grande.x + grande.w - 0.03, JSON.stringify(c));
+});

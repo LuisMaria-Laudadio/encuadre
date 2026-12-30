@@ -155,7 +155,10 @@ export function describir(rgba, w, h, { sujeto, horizonte = null, estilo = 'reco
   else if (estilo === 'simetrico') consejo = 'Alineá el eje al centro y mantené el celular derecho';
   else if (estilo === 'detalle') consejo = 'Acercate a la textura y dejá afuera lo que distraiga';
   else if (persona && !silueta && parte >= 0.2) consejo = 'Esperá el gesto justo y sacá la foto';
-  else if (cerrado && (sujeto.nombre || objeto)) consejo = `Cerrá sobre ${corto} y dejá afuera lo que sobra`;
+  // Con el cuadro ya cerrado sobre algo no se pide lo que la app ya hizo, ni se
+  // habla de un cielo que ahí suele ser un fondo borroso.
+  else if (sujeto.vivo && !silueta && parte >= 0.15) consejo = 'Esperá a que mire para acá y sacá la foto';
+  else if (cuadro && (sujeto.nombre || objeto) && (parte >= 0.2 || cerrado)) consejo = 'Mantené firme el celular y sacá la foto';
   else if (adentro) consejo = `Poné ${corto} en un tercio y dejá que respire`;
   else if (silueta && cielo) consejo = `Medí la luz en el cielo ${cielo.masc}: la silueta queda negra y limpia`;
   else if (col.calido && cielo && cielo.calido === false) consejo = `Encuadrá ${corto} contra el cielo ${cielo.masc}: cálido contra frío`;

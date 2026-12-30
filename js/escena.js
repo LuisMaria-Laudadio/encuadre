@@ -980,7 +980,13 @@ export const FOCO_GRUPO = 0.8;
 // cierra sobre eso; algo cerca se ve grande y el foco se abre, hasta el tope.
 export function ladoFoco(datos) {
   const tope = FOCO_MAX[datos.tipo] || FOCO_MAX.objeto, p = datos.objetos[0];
-  if (!p || datos.tipo === 'paisaje') return tope;
+  if (!p) return tope;
+  // Algo reconocido (un auto, un pájaro) que no entra: se abre lo justo para no partirlo.
+  if (datos.tipo !== 'persona' && p.categoria && p.categoria !== 'person' && p.score >= 0.55) {
+    const lado = 1.05 * Math.max(p.w, p.h);
+    if (lado > tope) return Math.min(FOCO_CARAS, lado);
+  }
+  if (datos.tipo === 'paisaje') return tope;
   const cerca = Math.min(tope, Math.max(p.w, p.h) / 0.88);
   // Con caras a la vista, el foco nunca es tan chico que las corte.
   const c = datos.tipo === 'persona' && cabezasDe(datos);
@@ -1091,6 +1097,7 @@ function disponible(id, m, { horizonte, zoomMax }) {
 // pegado al borde al lado de un sol enorme). Se prueba armar el cuadro alrededor de
 // cada uno de los primeros candidatos y queda el que da mejor foto, con una
 // leve preferencia por el más importante. Deja ese candidato primero.
+const PREFERENCIA = 0.7; // cuánto pesa ser lo más importante frente a dar un cuadro más limpio
 export function elegirPrincipal(datos, { zoomMax = 2, afuera = 0.25, cuantos = 3 } = {}) {
   const lista = datos.objetos;
   // Adentro (oficina, cocina) manda el orden de importancia: las ventanas y
@@ -1102,7 +1109,7 @@ export function elegirPrincipal(datos, { zoomMax = 2, afuera = 0.25, cuantos = 3
   for (const c of candidatos) {
     datos.objetos = [c, ...lista.filter((o) => o !== c)];
     const m = buscar(datos, ESTILOS.recomendado, { zoomMax, afuera });
-    const t = m ? m.total * (c.imp / max) ** 0.15 : 0;
+    const t = m ? m.total * (c.imp / max) ** PREFERENCIA : 0;
     if (!mejor || t > mejor.t) mejor = { c, t };
   }
   datos.objetos = mejor ? [mejor.c, ...lista.filter((o) => o !== mejor.c)] : lista;

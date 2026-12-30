@@ -140,7 +140,7 @@ test('describir: nombre con artículo, "sobre la mesa" y consejo de cuadro cerra
   const px = escritorio();
   const d = describir(px, W, H, { sujeto: { caja: TAZA, nombre: 'taza', objeto: true, sobre: 'la mesa' }, cuadro: { x: 0.45, y: 0.4, w: 0.4, h: 0.4 } });
   assert.equal(d.texto, 'taza sobre la mesa');
-  assert.equal(d.consejo, 'Cerrá sobre la taza y dejá afuera lo que sobra');
+  assert.equal(d.consejo, 'Mantené firme el celular y sacá la foto');
   const sin = describir(px, W, H, { sujeto: { caja: TAZA, objeto: true }, cuadro: { x: 0.2, y: 0.2, w: 0.75, h: 0.75 } });
   assert.equal(sin.texto, 'objeto blanco');
   assert.match(sin.consejo, /del objeto blanco/, 'chico en un cuadro abierto: pide aire, no cerrar');
