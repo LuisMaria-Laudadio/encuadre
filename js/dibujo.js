@@ -184,17 +184,27 @@ export function dibujarHorizonte(ctx, W, H, y0, y1, derecho) {
 }
 
 // La toma elegida, como un foco: lo de afuera se apaga y la toma queda viva,
-// con esquinas redondeadas y el nombre debajo. Sin líneas ni sombras difusas
-// (se dibuja en cada cuadro). `fuerza` (0 a 1) es cuánto se apaga lo de afuera.
+// con esquinas bien redondeadas, un resplandor suave alrededor (sin él, de noche casi
+// no se nota dónde termina) y el nombre debajo. Sin contorno. `fuerza` (0 a 1) es cuánto se apaga lo de afuera.
 export function dibujarFoco(ctx, W, H, c, etiqueta, fuerza = 1) {
   const dpr = ctx.dpr || 1;
   const x = c.x * W, y = c.y * H, w = c.w * W, h = c.h * H;
   ctx.save();
-  ctx.fillStyle = `rgba(0,0,0,${(0.62 * fuerza).toFixed(3)})`;
+  const r = Math.min(46 * dpr, w / 3.5);
+  ctx.fillStyle = `rgba(0,0,0,${(0.76 * fuerza).toFixed(3)})`;
   ctx.beginPath();
   ctx.rect(0, 0, W, H);
-  ctx.roundRect(x, y, w, h, Math.min(22 * dpr, w / 4));
+  ctx.roundRect(x, y, w, h, r);
   ctx.fill('evenodd');
+  // Resplandor: aros cada vez más anchos y tenues, solo hacia afuera.
+  ctx.fillStyle = `rgba(255,255,255,${(0.034 * fuerza).toFixed(3)})`;
+  for (const a of [1, 1.75, 2.5, 3.5, 4.5, 5.75, 7, 8.5, 10, 12, 14]) {
+    const m = a * dpr;
+    ctx.beginPath();
+    ctx.roundRect(x - m, y - m, w + 2 * m, h + 2 * m, r + m);
+    ctx.roundRect(x, y, w, h, r);
+    ctx.fill('evenodd');
+  }
   if (etiqueta) {
     const texto = etiqueta[0].toUpperCase() + etiqueta.slice(1);
     ctx.font = `600 ${15 * dpr}px system-ui, -apple-system, sans-serif`;

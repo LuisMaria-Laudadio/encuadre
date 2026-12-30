@@ -60,6 +60,11 @@ const normalizar = (a) => { let m = 0; for (const v of a) if (v > m) m = v; if (
 // Mezcla contraste de color contra el color promedio de la escena (lo que
 // "se despega" del fondo) con densidad de detalle (bordes y textura).
 // También devuelve el brillo medio (0..1).
+// Una "persona" sin cara (el detector de caras ya la buscó) y con la cabeza
+// afuera de la foto, o de la que el detector duda: una mano, unas piernas, ropa.
+// No es un retrato; lo que importa es lo demás de la escena.
+export const esPedazo = (o) => o.categoria === 'person' && !!o.sinCara && (o.score < 0.5 || o.y < 0.012);
+
 export function mapaSaliencia(rgba, w, h) {
   const n = w * h;
   let L = new Float32Array(n), A = new Float32Array(n), B = new Float32Array(n);
@@ -837,9 +842,9 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
   const tipo = datos.tipo || 'objeto';
   if (estilo === ESTILOS.recomendado && tipo !== 'paisaje' && grupo.miembros) {
     // Cerrado sobre el sujeto: su lado mayor ocupa una buena parte del cuadro
-    // (objeto: 45 a 65 %; persona: 55 a 80 %, con aire sobre la cabeza).
+    // (objeto: 55 a 92 %; persona: 55 a 80 %, con aire sobre la cabeza).
     const lado = Math.max(grupo.caja.w, grupo.caja.h) / c.w;
-    const [l0, l1] = tipo === 'persona' ? [0.55, 0.8] : principal.masa ? [0.82, 1.02] : [0.55, 0.8];
+    const [l0, l1] = tipo === 'persona' ? [0.55, 0.8] : principal.masa ? [0.82, 1.02] : [0.55, 0.92];
     const lMin = Math.min(l0, 0.97 * Math.max(grupo.caja.w, grupo.caja.h) * zm);
     partes.tamano = lado < lMin ? (lado / lMin) ** 1.5 : lado <= l1 ? 1 : Math.max(0, 1 - (lado - l1) / 0.3);
   } else if (estilo === ESTILOS.recomendado && principal && principal.masa) {
@@ -967,18 +972,19 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
 // la cámara) y después afina alrededor de los mejores.
 // `afuera`: cuánto puede salirse del campo (fracción del lado); 0 = solo adentro.
 // El foco nunca ocupa casi toda la pantalla: como mucho esta parte del lado.
-export const FOCO_MAX = { objeto: 0.6, persona: 0.65, paisaje: 0.62 };
+export const FOCO_MAX = { objeto: 0.54, persona: 0.58, paisaje: 0.56 };
 // Una cara que llena la foto, o varias juntas: el foco se abre lo justo para no cortarlas.
-export const FOCO_CARAS = 0.8;
+export const FOCO_CARAS = 0.72;
+export const FOCO_GRUPO = 0.8;
 // Tamaño del foco según la distancia: algo lejos se ve chico y el foco se
 // cierra sobre eso; algo cerca se ve grande y el foco se abre, hasta el tope.
 export function ladoFoco(datos) {
   const tope = FOCO_MAX[datos.tipo] || FOCO_MAX.objeto, p = datos.objetos[0];
   if (!p || datos.tipo === 'paisaje') return tope;
-  const cerca = Math.min(tope, Math.max(p.w, p.h) / 0.8);
+  const cerca = Math.min(tope, Math.max(p.w, p.h) / 0.88);
   // Con caras a la vista, el foco nunca es tan chico que las corte.
   const c = datos.tipo === 'persona' && cabezasDe(datos);
-  return c ? Math.min(FOCO_CARAS, Math.max(cerca, 1.12 * Math.max(c.w, c.h))) : cerca;
+  return c ? Math.min(c.varias ? FOCO_GRUPO : FOCO_CARAS, Math.max(cerca, 1.12 * Math.max(c.w, c.h))) : cerca;
 }
 
 // Primer plano: la cabeza ocupa poco más de la mitad del cuadro. null si no hay
@@ -1008,7 +1014,7 @@ function cabezasDe(datos) {
   for (const c of otros) {
     const x = Math.min(caja.x, c.x), y = Math.min(caja.y, c.y);
     const u = { x, y, w: Math.max(caja.x + caja.w, c.x + c.w) - x, h: Math.max(caja.y + caja.h, c.y + c.h) - y };
-    if (Math.max(u.w, u.h) <= 1.06 * FOCO_CARAS) caja = u; // a lo sumo se pierde un poco de pelo
+    if (Math.max(u.w, u.h) <= 1.06 * FOCO_GRUPO) caja = { ...u, varias: true }; // a lo sumo se pierde un poco de pelo
   }
   return caja;
 }

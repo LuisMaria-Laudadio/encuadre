@@ -164,6 +164,8 @@ export async function buscarCaras(imagen, detecciones, detectarCaras) {
       break;
     }
   }
+  // Buscada y no encontrada: puede ser alguien de espaldas, o una mano (ver esPedazo).
+  for (const o of gente) if (!o.cara) o.sinCara = true;
   // Las que ya son la cara de otra persona detectada no se repiten.
   for (const o of gente) if (o.junto) o.junto = o.junto.filter((f) => !gente.some((g) => g !== o && g.cara && cruce(g.cara, f) > 0.4 * areaCaja(f)));
   return detecciones;
@@ -172,6 +174,7 @@ export async function buscarCaras(imagen, detecciones, detectarCaras) {
 // De píxeles a fracciones (0..1) del campo, con la cara si la hay.
 export function aFracciones(o, W, H) {
   const r = { x: o.x / W, y: o.y / H, w: o.w / W, h: o.h / H, score: o.score, categoria: o.categoria };
+  if (o.sinCara) r.sinCara = true;
   const cara = (f) => ({ x: f.x / W, y: f.y / H, w: f.w / W, h: f.h / H, score: f.score, ojos: [f.ojos[0] / W, f.ojos[1] / H] });
   if (o.cara) { r.cara = cara(o.cara); r.junto = (o.junto || []).map(cara); }
   return r;

@@ -1,7 +1,7 @@
 // Tests del motor de encuadre de escenas con imágenes sintéticas.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mapaSaliencia, reforzarConObjetos, detectarHorizonte, buscarEncuadre, consejoEscena, iou, costoZoom, ladoFoco, FOCO_MAX,
+import { mapaSaliencia, reforzarConObjetos, detectarHorizonte, buscarEncuadre, buscarEstilos, consejoEscena, iou, costoZoom, ladoFoco, FOCO_MAX,
 } from '../js/escena.js';
 
 const W = 60, H = 80; // 3:4, como el mapa chico que arma la app
@@ -58,11 +58,11 @@ test('el foco nunca toma casi toda la pantalla, y con el foco ya puesto no propo
   const sal = mapaSaliencia(imagen({ rects: [{ ...obj, c: [30, 60, 200] }] }), W, H);
   const objetos = [{ ...obj, score: 0.9, categoria: 'vase' }];
   reforzarConObjetos(sal, objetos);
-  const desde = (vista) => { const r = buscarEncuadre({ sal, objetos, zoomMax: 3, vista }); return { r, k: consejoEscena({ resultado: r, sugerido: r.mejor, vista, horizonte: null }) }; };
-  const { r, k } = desde({ x: 0, y: 0, w: 1, h: 1 });
-  assert.ok(r.mejor.caja.w <= FOCO_MAX.objeto + 1e-6, `ocupa ${r.mejor.caja.w}`);
+  const desde = (vista) => { const r = buscarEstilos({ sal, objetos, zoomMax: 3, vista }), foco = r.estilos.recomendado; return { foco, k: consejoEscena({ resultado: r, sugerido: foco, vista, horizonte: null }) }; };
+  const { foco, k } = desde({ x: 0, y: 0, w: 1, h: 1 });
+  assert.ok(foco.caja.w <= FOCO_MAX.objeto + 1e-6, `ocupa ${foco.caja.w}`);
   assert.equal(k.mostrarSugerencia, true);
-  assert.equal(desde(r.mejor.caja).k.listo, true);
+  assert.equal(desde(foco.caja).k.listo, true);
 });
 
 test('el tamaño del foco depende de la distancia: lo que está lejos se encuadra más cerrado', () => {

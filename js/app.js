@@ -519,6 +519,10 @@ function soltarAnimacion() {
 }
 // Al acercarse a la toma, lo oscuro de alrededor se abre con el mismo movimiento
 // que el video, también en la GPU: no se redibuja nada y no se despegan.
+// Al acercarse, el foco se desvanece cuando la toma casi llena la pantalla: si no,
+// las esquinas redondeadas quedarían oscuras hasta el final y se irían de golpe.
+const fuerzaFoco = (ancho) => Math.max(0, Math.min(1, (1 - ancho) / 0.3));
+
 function animarFoco(desde, meta, dur, ahora) {
   if (fijar.fase !== 'fijado' || !contenida(meta, desde)) return null;
   lf.width = lc.width; lf.height = lc.height;
@@ -526,7 +530,10 @@ function animarFoco(desde, meta, dur, ahora) {
   g.dpr = dpr;
   dibujarFoco(g, lf.width, lf.height, aVista(meta), '', 1);
   const pasos = [];
-  for (let i = 0; i <= 30; i++) pasos.push({ transform: transformFoco(desde, vistaEntre(desde, meta, suave(i / 30)), cuadroW, cuadroH, estado.frontal) });
+  for (let i = 0; i <= 30; i++) {
+    const v = vistaEntre(desde, meta, suave(i / 30));
+    pasos.push({ transform: transformFoco(desde, v, cuadroW, cuadroH, estado.frontal), opacity: fuerzaFoco(meta.w / v.w) });
+  }
   let a = null;
   try {
     a = lf.animate(pasos, { duration: dur, fill: 'forwards' });
@@ -1329,7 +1336,7 @@ function pintarEscena(ahora) {
       dibujarCamino(cc, W, H, d);
       dibujarMira(cc, W, H);
       escena.sucio = true; // la línea punteada avanza
-    } else if (vistaMeta && !(animacion && animacion.foco)) dibujarFoco(cc, W, H, aVista(vistaMeta), '', 1);
+    } else if (vistaMeta && !(animacion && animacion.foco)) { const d = aVista(vistaMeta); dibujarFoco(cc, W, H, d, '', fuerzaFoco(d.w)); }
   }
   dibujarNivel(cc, W, H, estado.nivel);
   if (progreso > 0) { cc.fillStyle = COLOR.listo; cc.fillRect(0, H - 4 * dpr, W * Math.min(1, progreso), 4 * dpr); }

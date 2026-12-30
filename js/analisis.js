@@ -6,7 +6,7 @@
 // coordenadas 0..1 del campo, la vista actual y el estilo elegido.
 // Salida: datos simples (se pueden mandar por postMessage).
 
-import { mapaSaliencia, reforzarConObjetos, detectarHorizonte, buscarEstilos, estabilizar, puntuar, consejoEscena, refinarCaja, ESTILOS, NOMBRES } from './escena.js';
+import { esPedazo, mapaSaliencia, reforzarConObjetos, detectarHorizonte, buscarEstilos, estabilizar, puntuar, consejoEscena, refinarCaja, ESTILOS, NOMBRES } from './escena.js';
 import { sugerirPreset } from './presets.js';
 import { describir } from './describir.js';
 
@@ -75,6 +75,7 @@ export function crearAnalizador() {
       return { refinada: { caja: m.caja, total: m.total, fuera: m.fuera || 0 }, descripcion };
     }
     if (rgba) {
+      objetos = objetos.filter((o) => !esPedazo(o));
       const sal = reforzarConObjetos(mapaSaliencia(rgba, w, h), objetos);
       seguirHorizonte(detectarHorizonte(rgba, w, h), suavizar);
       ultimo = { sal, res: buscarEstilos({ sal, objetos, horizonte, vista, zoomMax, afuera, anchoCampo }), rgba: new Uint8ClampedArray(rgba), w, h, objetos };

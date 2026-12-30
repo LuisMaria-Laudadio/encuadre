@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buscarCaras, aFracciones } from '../js/detector.js';
-import { buscarEstilos, mapaSaliencia, reforzarConObjetos, cabezaDe, FOCO_CARAS, FOCO_MAX } from '../js/escena.js';
+import { buscarEstilos, mapaSaliencia, reforzarConObjetos, cabezaDe, esPedazo, FOCO_CARAS, FOCO_MAX } from '../js/escena.js';
 import { opcionesEncuadre } from '../js/opciones.js';
 
 const W = 64, H = 85;
@@ -97,4 +97,17 @@ test('un nombre dudoso no se dice: el animal es "animal" y la cosa queda sin nom
   assert.equal(ver('bird', 'pájaro', 0.81), 'pájaro');
   assert.equal(ver('scissors', 'tijera', 0.65), null);
   assert.equal(ver('boat', 'barco', 0.65), 'barco');
+});
+
+test('una mano o unas piernas no son un retrato; alguien de espaldas sí', async () => {
+  const { crearAnalizador } = await import('../js/analisis.js');
+  const tipo = (p) => {
+    const rgba = new Uint8ClampedArray(W * H * 4);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) rgba.set(x / W > p.x && x / W < p.x + p.w && y / H > p.y && y / H < p.y + p.h ? [200, 120, 90, 255] : [90, 140, 80, 255], (y * W + x) * 4);
+    return crearAnalizador().analizar({ rgba, w: W, h: H, objetos: [p], afuera: 0, suavizar: false }).tipo;
+  };
+  assert.notEqual(tipo({ ...persona(0.05, 0, 0.45, 0.75, null, 0.89), sinCara: true }), 'persona');
+  assert.equal(tipo({ ...persona(0.25, 0.12, 0.45, 0.85, null, 0.9), sinCara: true }), 'persona');
+  // Si el detector de caras no llegó a cargar, no se descarta a nadie.
+  assert.equal(esPedazo(persona(0.05, 0, 0.45, 0.75, null, 0.89)), false);
 });
