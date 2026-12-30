@@ -829,7 +829,7 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
 
   // Qué parte de lo que importa de la escena queda adentro.
   const contenido = datos.energia ? sumaRect(datos.energia, c.x, c.y, c.x + c.w, c.y + c.h) / (datos.energia.total || 1) : 1;
-  let grupo = null, principal = null;
+  let grupo = null, principal = null, varios = null;
   if (objetos.length) {
     principal = objetos[0];
     // El grupo: lo que entra entero y pesa algo al lado del principal (una
@@ -853,10 +853,13 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
       s += o.imp;
     }
     if (datos.cabezasDe !== principal) { datos.cabezasDe = principal; datos.cabezas = cabezasDe(datos); }
-    const cabezas = datos.tipo === 'persona' ? datos.cabezas : null;
+    varios = datos.tipo === 'persona' && estilo === ESTILOS.recomendado ? grupoDe(datos) : null;
+    const cabezas = varios ? varios.cabezas : datos.tipo === 'persona' ? datos.cabezas : null;
     // La línea de los ojos: la de la cara, y en el medio si son varios.
-    const ojos = cabezas && [cabezas.x + cabezas.w / 2, cabezas.w > 1.3 * cabezaDe(principal).w ? cabezas.y + 0.45 * cabezas.h : principal.cara.ojos[1]];
+    const ojos = varios ? [varios.x + varios.w / 2, varios.ojos] : cabezas && [cabezas.x + cabezas.w / 2, cabezas.w > 1.3 * cabezaDe(principal).w ? cabezas.y + 0.45 * cabezas.h : principal.cara.ojos[1]];
     grupo = { caja, punto: ojos || principal.punto || [px / s, py / s], vivo: miembros.some((o) => o.vivo), miembros, cabezas };
+    // Un grupo: el que peor queda de costado es el que cuenta.
+    const costados = varios ? Math.min(...varios.gente.map((o) => Math.max(0, Math.min(o.x + o.w, c.x + c.w) - Math.max(o.x, c.x)) / o.w)) : 1;
     // El sujeto principal tiene que entrar; si no, todo lo demás pierde valor.
     // A una persona grande se la puede cortar abajo: alcanza con la cabeza y
     // buena parte del cuerpo (retrato).
@@ -864,7 +867,7 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
       const cabeza = cabezas || { x: principal.x, y: principal.y, w: principal.w, h: 0.3 * principal.h };
       const visible = Math.max(0, Math.min(c.y + c.h, principal.y + principal.h) - Math.max(c.y, principal.y)) / principal.h;
       // Con la cara ubicada, cortarla (o cortar la de al lado) es lo peor que puede pasar.
-      partes.sujeto = cabezas ? limitar(1 - 3 * (1 - fr(cabeza))) : Math.min(fr(principal) + 0.6, fr(cabeza) * limitar(visible / 0.45));
+      partes.sujeto = cabezas ? limitar(1 - 3 * (1 - Math.min(fr(cabeza), costados))) : Math.min(fr(principal) + 0.6, fr(cabeza) * limitar(visible / 0.45));
     } else if (principal.masa && datos.tipo === 'paisaje') partes.sujeto = limitar(contenido / 0.8);
     else partes.sujeto = principal.amplia ? Math.min(fr(principal), 0.2 + 0.8 * limitar(fr(principal.amplia) / 0.97)) : fr(principal);
     // Cortar a alguien por la mitad es lo peor; cortar un objeto, un poco menos.
@@ -924,7 +927,10 @@ export function puntuar(c, datos, estilo = ESTILOS.recomendado) {
   // (su punto: entre lo que más llama la atención y el centro de la cosa).
   const punto = desborda ? [(grupo.punto[0] + principal.x + principal.w / 2) / 2, (grupo.punto[1] + principal.y + principal.h / 2) / 2] : grupo.punto;
   const u = (punto[0] - c.x) / c.w, v = (punto[1] - c.y) / c.h;
-  const puntos = desborda ? PUNTOS_LLENO : estilo.puntos || (datos.tipo === 'persona' ? PUNTOS_PERSONA : grupo.vivo ? PUNTOS_VIVO : PUNTOS_OBJETO);
+  // Un grupo va al medio, con los ojos en el tercio de arriba o, si entran de
+  // cuerpo entero, con el mismo aire arriba que abajo.
+  const vEntero = varios && varios.h <= c.h ? (varios.ojos - varios.y + (c.h - varios.h) / 2) / c.h : 1 / 3;
+  const puntos = desborda ? PUNTOS_LLENO : varios ? [[0.5, varios.h <= c.h ? vEntero : 1 / 3, 1]] : estilo.puntos || (datos.tipo === 'persona' ? PUNTOS_PERSONA : grupo.vivo ? PUNTOS_VIVO : PUNTOS_OBJETO);
   if (u < 0 || u > 1 || v < 0 || v > 1) partes.ubicacion = 0;
   else {
     let m = 0;
@@ -1058,9 +1064,52 @@ export const FOCO_GRUPO = 0.8;
 export const FOCO_TORRE = 0.64; // una torre en un paisaje
 // Tamaño del foco según la distancia: algo lejos se ve chico y el foco se
 // cierra sobre eso; algo cerca se ve grande y el foco se abre, hasta el tope.
+// Varias personas juntas son un solo sujeto: { x, y, w, h, cabezas, ojos, gente }.
+// Cuenta quien tiene un tamaño parecido al principal; alguien del fondo o
+// un desconocido cortado en el borde de la foto, no. null si hay uno solo.
+export function grupoDe(datos) {
+  const p = datos.objetos[0];
+  if (!p || p.categoria !== 'person') return null;
+  if (datos.grupoDe === p) return datos.grupo;
+  const alto = (o) => (o.cara ? o.cara.h : 0);
+  // La misma persona vista dos veces: una caja casi adentro de la otra, con una sola cara entre las dos.
+  const misma = (o) => {
+    if (o.cara && p.cara) return false;
+    const w = Math.min(o.x + o.w, p.x + p.w) - Math.max(o.x, p.x), h = Math.min(o.y + o.h, p.y + p.h) - Math.max(o.y, p.y);
+    return w > 0 && h > 0 && w * h > 0.7 * Math.min(area(o), area(p));
+  };
+  const cuenta = (o) => o !== p && o.categoria === 'person' && (o.cara || o.score >= 0.45) && !misma(o)
+    && (area(o) >= 0.25 * area(p) || (alto(o) >= 0.6 * alto(p) && alto(p) > 0))
+    && !(alto(o) && alto(p) && alto(o) < 0.4 * alto(p))
+    && !(!o.cara && (o.x < 0.012 || o.x + o.w > 0.988) && area(o) < 0.5 * area(p));
+  const gente = [p, ...datos.objetos.filter(cuenta)];
+  const juntas = (p.junto || []).filter((c) => p.cara && c.h > 0.55 * p.cara.h && c.score >= 0.6); // un rodete también parece una cara
+  const cabeza = (o) => cabezaDe(o) || { x: o.x + 0.2 * o.w, y: o.y, w: 0.6 * o.w, h: Math.min(0.2 * o.h, 0.7 * o.w) };
+  const unir = (l) => l.reduce((u, o) => { const x = Math.min(u.x, o.x), y = Math.min(u.y, o.y); return { x, y, w: Math.max(u.x + u.w, o.x + o.w) - x, h: Math.max(u.y + u.h, o.y + o.h) - y }; });
+  datos.grupoDe = p; datos.grupo = null;
+  if (gente.length + juntas.length > 1) {
+    const cabezas = [...gente.map(cabeza), ...juntas.map((cara) => cabezaDe({ cara }))];
+    const ojos = [...gente.map((o) => (o.cara ? o.cara.ojos[1] : cabeza(o).y + 0.5 * cabeza(o).h)), ...juntas.map((c) => c.ojos[1])];
+    datos.grupo = { ...unir([...gente, ...cabezas]), cabezas: unir(cabezas), ojos: ojos.reduce((a, b) => a + b) / ojos.length, gente };
+  }
+  return datos.grupo;
+}
+
+// Lado del cuadro para un grupo: que entren todos de costado a costado, y de
+// cuerpo entero si están lejos. Si no hay cuadro que alcance, la foto entera.
+function ladoGrupo(g) {
+  let lado = Math.max(1.05 * g.w, 1.15 * g.cabezas.h, 0.3);
+  const entero = 1.08 * g.h;
+  if (entero <= FOCO_CARAS) lado = Math.max(lado, entero);
+  else lado = Math.max(lado, Math.min(FOCO_MAX.persona, entero));
+  return lado > 0.9 ? 1 : lado;
+}
+
 export function ladoFoco(datos) {
   const tope = FOCO_MAX[datos.tipo] || FOCO_MAX.objeto, p = datos.objetos[0];
   if (!p) return tope;
+  const varios = datos.tipo === 'persona' && grupoDe(datos);
+  if (varios) return ladoGrupo(varios);
   // Algo reconocido (un auto, un pájaro) que no entra: se abre lo justo para no partirlo.
   if (datos.tipo !== 'persona' && p.categoria && p.categoria !== 'person' && p.score >= 0.55) {
     const lado = 1.05 * Math.max(p.w, p.h);

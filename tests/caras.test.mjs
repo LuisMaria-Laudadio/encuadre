@@ -41,6 +41,25 @@ test('dos personas juntas: entran las dos caras, también si el detector las vio
   }
 });
 
+test('un grupo es un solo sujeto: entran todos de costado a costado', () => {
+  const lejos = [persona(0.2, 0.35, 0.14, 0.4, cara(0.25, 0.37, 0.05, 0.045)), persona(0.4, 0.33, 0.14, 0.42, cara(0.44, 0.35, 0.05, 0.045)), persona(0.6, 0.36, 0.14, 0.39)];
+  const c = resultado(lejos).estilos.recomendado.caja;
+  for (const p of lejos) assert.ok(adentro(p, c), JSON.stringify([p, c]));
+  assert.ok(c.w < 0.75, `un grupo lejos no necesita la foto entera: ${c.w}`);
+  const cerca = [persona(0.02, 0.1, 0.48, 0.9, cara(0.15, 0.2, 0.2, 0.17)), persona(0.5, 0.12, 0.48, 0.88, cara(0.62, 0.22, 0.2, 0.17))];
+  const r = resultado(cerca);
+  for (const p of cerca) assert.ok(adentro(p, r.estilos.recomendado.caja), JSON.stringify(r.estilos.recomendado.caja));
+});
+
+test('ni alguien chico del fondo, ni la misma persona vista dos veces, ni un rodete agrandan el cuadro', () => {
+  const p = persona(0.3, 0.1, 0.4, 0.88, cara(0.42, 0.16, 0.15, 0.13)), solo = resultado([p]).estilos.recomendado.caja.w;
+  for (const objetos of [
+    [p, persona(0.88, 0.4, 0.08, 0.2, cara(0.9, 0.41, 0.03, 0.03))],
+    [p, persona(0.02, 0.08, 0.96, 0.9, null, 0.5)],
+    [{ ...p, junto: [cara(0.62, 0.06, 0.12, 0.1, 0.54)] }],
+  ]) assert.ok(resultado(objetos).estilos.recomendado.caja.w <= solo + 0.03, JSON.stringify(objetos[1] || objetos[0].junto));
+});
+
 test('una cara floja en un cuerpo dudoso no convierte la escena en retrato', () => {
   assert.notEqual(resultado([persona(0.4, 0.4, 0.15, 0.2, cara(0.43, 0.42, 0.07, 0.07, 0.55), 0.35)]).datos.tipo, 'persona');
 });
