@@ -1177,11 +1177,46 @@ export function grupoDe(datos) {
 // tema: { x, y, w, h, miembros }. Cuentan las reconocidas de un tamaño
 // parecido al del principal; adentro, además, tienen que estar cerca. null si
 // hay una sola, o si juntas no entran en un cuadro.
+const union = (a, b) => { const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y); return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y }; };
+
+// Lo mismo, con los objetos de la escena abierta (0,5×) y antes de acercarse:
+// el principal y lo que va con él, sea de la misma clase (dos barcos, una
+// bandada) o algo parecido en tamaño y pegado (la botella y el vaso).
+// `objetos`, del más al menos importante. null si hay uno solo.
+export function conjuntoDe(objetos) {
+  const p = objetos[0];
+  if (!p) return null;
+  const separados = (a, b) => Math.hypot(Math.max(0, Math.max(a.x, b.x) - Math.min(a.x + a.w, b.x + b.w)), Math.max(0, Math.max(a.y, b.y) - Math.min(a.y + a.h, b.y + b.h)));
+  const lado = (o) => Math.sqrt(area(o));
+  const miembros = [p], resto = objetos.slice(1).filter((o) => area(o) >= 0.2 * area(p) && area(o) <= 5 * area(p));
+  let u = p;
+  // De a uno, el más cercano a cualquiera de los que ya están (una fila de patos se arma sola).
+  while (miembros.length < 6) {
+    let mejor = null;
+    for (const o of resto) {
+      if (miembros.includes(o) || miembros.some((m) => area(interseccion(m, o)) > 0.75 * Math.min(area(m), area(o)))) continue;
+      const igual = o.categoria === p.categoria, d = Math.min(...miembros.map((m) => separados(m, o)));
+      if (d > (igual ? Math.min(0.22, 1.6 * lado(p)) : Math.min(0.08, 0.5 * lado(p)))) continue;
+      const v = union(u, o);
+      if (Math.max(v.w, v.h) <= 0.97 && (!mejor || d < mejor.d)) mejor = { o, d, v };
+    }
+    if (!mejor) break;
+    miembros.push(mejor.o); u = mejor.v;
+  }
+  return miembros.length > 1 ? { x: u.x, y: u.y, w: u.w, h: u.h, miembros } : null;
+}
+
 export function parejaDe(datos) {
   const p = datos.objetos[0];
   if (!p || p.masa || p.mancha || datos.tipo === 'persona') return null;
   if (datos.parejaDe === p) return datos.pareja;
   datos.parejaDe = p; datos.pareja = null;
+  // Con la ultra gran angular el conjunto ya se armó mirando la escena entera.
+  if (p.conjunto) {
+    const miembros = datos.objetos.filter((o) => o.conjunto);
+    if (miembros.length > 1) datos.pareja = { ...miembros.reduce(union), miembros };
+    return datos.pareja;
+  }
   let u = { x: p.x, y: p.y, w: p.w, h: p.h };
   const miembros = [p], lejos = (o) => Math.hypot(Math.max(0, Math.max(o.x, u.x) - Math.min(o.x + o.w, u.x + u.w)), Math.max(0, Math.max(o.y, u.y) - Math.min(o.y + o.h, u.y + u.h)));
   for (const o of datos.objetos.slice(1)) {

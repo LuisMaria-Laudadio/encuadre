@@ -6,7 +6,7 @@
 // coordenadas 0..1 del campo, la vista actual y el estilo elegido.
 // Salida: datos simples (se pueden mandar por postMessage).
 
-import { esPedazo, mapaSaliencia, reforzarConObjetos, detectarHorizonte, buscarEstilos, estabilizar, puntuar, consejoEscena, refinarCaja, prepararDatos, ESTILOS, NOMBRES, FONDOS } from './escena.js';
+import { esPedazo, mapaSaliencia, reforzarConObjetos, detectarHorizonte, buscarEstilos, estabilizar, puntuar, consejoEscena, refinarCaja, prepararDatos, conjuntoDe, ESTILOS, NOMBRES, FONDOS } from './escena.js';
 import { sugerirPreset } from './presets.js';
 import { describir } from './describir.js';
 
@@ -113,10 +113,22 @@ function densidad(mapa, w, h) {
 }
 
 // La punta de una torre (o de una montaña alta): si hay una, el cuadro la muestra.
-function puntaDe(sal, objetos) {
-  const p = prepararDatos({ sal, objetos, zoomMax: 3 }).punta;
-  return p && p.y > 0.03 && p.y < 0.6 ? p : null;
+const puntaDe = ({ punta: p }) => (p && p.y > 0.03 && p.y < 0.6 ? p : null);
+
+// Ventana a la medida de un conjunto: cuadrada en fracciones, con aire alrededor.
+function ventanaPara(u, lado) {
+  const l = Math.min(1, Math.max(lado, 1.3 * Math.max(u.w, u.h))), en = (v) => Math.min(1 - l, Math.max(0, v - l / 2));
+  return { x: en(u.x + u.w / 2), y: en(u.y + u.h / 2), w: l, h: l };
 }
+// El cuadro `c` corrido (o abierto) lo mínimo para que `u` entre con aire. Es el
+// mismo objeto si ya estaba bien.
+function conAire(u, c) {
+  const l = Math.min(1, Math.max(c.w, 1.14 * Math.max(u.w, u.h))), aire = 0.05 * l;
+  const lugar = (a, w, x) => Math.min(1 - l, Math.max(0, Math.min(a - Math.min(aire, (l - w) / 2), Math.max(a + w + Math.min(aire, (l - w) / 2) - l, x - (l - c.w) / 2))));
+  const x = lugar(u.x, u.w, c.x), y = lugar(u.y, u.h, c.y);
+  return Math.abs(x - c.x) + Math.abs(y - c.y) + (l - c.w) < 0.004 ? c : { ...c, x, y, w: l, h: l };
+}
+const parteDe = (o, c) => (Math.max(0, Math.min(o.x + o.w, c.x + c.w) - Math.max(o.x, c.x)) * Math.max(0, Math.min(o.y + o.h, c.y + c.h) - Math.max(o.y, c.y))) / (o.w * o.h || 1);
 
 export function ventanasDe(lado, objetos = [], picos = [], punta = null) {
   const libre = 1 - lado, lista = [];
@@ -133,7 +145,7 @@ export function ventanasDe(lado, objetos = [], picos = [], punta = null) {
 }
 
 export function crearAnalizador() {
-  let uno = crearUno(), ventana = null; // la ventana ganadora del último análisis amplio
+  let uno = crearUno(), ventana = null, entero = null; // la ventana ganadora del último análisis amplio y lo que no se puede partir
   function volver(r) {
     if (!r || !ventana) return r;
     const m = afueraDe(ventana), t = (s) => s && { ...s, caja: m(s.caja) };
@@ -159,33 +171,74 @@ export function crearAnalizador() {
     };
     const firmes = (d.objetos || []).filter((o) => o.score >= 0.5 && !esPedazo(o) && !FONDOS.has(o.categoria));
     const W = Math.round(d.w * base), H = Math.round(d.h * base), chica = { rgba: achicar(d.rgba, d.w, d.h, W, H), w: W, h: H };
+    const sal = reforzarConObjetos(mapaSaliencia(chica.rgba, W, H), firmes), todo = prepararDatos({ sal, objetos: firmes, zoomMax: 3 });
+    // Dos o más cosas que van juntas se buscan en la escena entera: partida en
+    // ventanas, cada una vería un pedazo.
+    // (Algo chico cortado por el borde de la imagen es del fondo.)
+    const alBorde = (o) => (o.x < 0.01 || o.y < 0.01 || o.x + o.w > 0.99 || o.y + o.h > 0.99) && o.w * o.h < 0.12;
+    const dudosos = (d.objetos || []).filter((o) => o.score >= 0.45 && !esPedazo(o) && !FONDOS.has(o.categoria) && !alBorde(o));
+    const orden = todo.objetos.filter((o) => o.categoria && !o.mancha && !o.masa).map((o) => dudosos.find((q) => q.categoria === o.categoria && Math.abs(q.x - o.x) + Math.abs(q.y - o.y) < 0.02)).filter(Boolean);
+    const conjunto = conjuntoDe([...orden, ...dudosos.filter((o) => !orden.includes(o))]);
+    if (conjunto) d.objetos = d.objetos.map((o) => (conjunto.miembros.includes(o) ? { ...o, conjunto: true } : o));
+    // El detector ubica bien las cosas aunque dude del nombre: algo dudoso no
+    // manda, pero tampoco se lo parte al medio.
+    const bultos = conjunto ? [] : (d.objetos || []).filter((o) => o.score >= 0.33 && (!FONDOS.has(o.categoria) || o.categoria === 'toilet') && o.categoria !== 'person' && !alBorde(o) && Math.max(o.w, o.h) < 0.97);
+    const grande = !conjunto && !firmes.length && bultos.filter((o) => Math.max(o.w, o.h) >= 0.7 * base).sort((a, b) => b.score - a.score)[0];
+    const juntos = (c) => {
+      if (conjunto) {
+        const f = conjunto.miembros.map((o) => parteDe(o, c));
+        return Math.min(...f) > 0.95 ? 30 : f.some((x) => x > 0.05) ? -40 : 0;
+      }
+      return bultos.some((o) => { const f = parteDe(o, c); return f > 0.08 && f < 0.92; }) ? -25 : grande && parteDe(grande, c) >= 0.92 ? 12 : 0;
+    };
+    const conjuntoEn = () => {
+      const v = ventanaPara(conjunto || grande, base), px = pixelesDe(v, d.rgba, d.w, d.h);
+      return [v, v.w > base * 1.01 ? { rgba: achicar(px.rgba, px.w, px.h, W, H), w: W, h: H } : px];
+    };
     // Algo cerca, que no entra en una ventana: se mira el campo entero.
-    if (firmes.some((o) => Math.max(o.w, o.h) >= 0.9 * base)) probar(ENTERA, { ...chica, tele: d.tele ? d.tele / base : 0 });
+    if ((conjunto || grande) && Math.max((conjunto || grande).w, (conjunto || grande).h) >= 0.9 * base) probar(...conjuntoEn(), juntos);
+    else if (firmes.some((o) => Math.max(o.w, o.h) >= 0.9 * base)) probar(ENTERA, { ...chica, tele: d.tele ? d.tele / base : 0 });
     else {
       // Qué llama la atención en toda la escena: una ventana linda de un rincón
       // sin interés no le gana a lo que uno miraría.
-      const sal = reforzarConObjetos(mapaSaliencia(chica.rgba, W, H), firmes), interes = densidad(sal.mapa, W, H);
-      const picos = [0.3, 0.42].map((l) => interes.pico(l)), punta = puntaDe(sal, firmes);
-      for (const v of ventanasDe(base, firmes, picos, punta)) {
-        probar(v, pixelesDe(v, d.rgba, d.w, d.h), (c) => {
+      const interes = densidad(sal.mapa, W, H);
+      const picos = [0.3, 0.42].map((l) => interes.pico(l)), punta = puntaDe(todo);
+      const ventanas = ventanasDe(base, firmes, picos, punta).map((v) => [v, pixelesDe(v, d.rgba, d.w, d.h)]);
+      if (conjunto || grande) ventanas.unshift(conjuntoEn());
+      for (const [v, px] of ventanas) {
+        probar(v, px, (c) => {
           const entero = firmes.length && firmes.slice(0, 2).some((o) => o.x >= c.x - 0.01 && o.y >= c.y - 0.01 && o.x + o.w <= c.x + c.w + 0.01 && o.y + o.h <= c.y + c.h + 0.01);
           const conPunta = !punta || (punta.x > c.x && punta.x < c.x + c.w && punta.y > c.y && punta.y < c.y + 0.6 * c.h);
-          return 35 * interes.en(c) + (entero ? 12 : 0) + (conPunta ? 0 : punta.torre ? -18 : -14);
+          return juntos(c) + 35 * interes.en(c) + (entero ? 12 : 0) + (conPunta ? 0 : punta.torre ? -18 : -14);
         });
       }
     }
     uno = mejor.a; ventana = mejor.v;
+    // Si igual quedó algo partido o contra el borde, el cuadro se corre lo mínimo
+    // y, si no alcanza, se abre lo justo.
+    entero = null;
+    const r = mejor.r, c = r.sugerido && r.sugerido.caja, u = conjunto || grande, m = adentro(ventana);
+    if (c && u && (conjunto ? conjunto.miembros : [u]).some((o) => parteDe(m(o), c) > 0.3)) {
+      entero = u;
+      const caja = conAire(m(u), c);
+      if (caja !== c) {
+        if (r.estilos.recomendado && r.estilos.recomendado.caja === c) r.estilos.recomendado = { ...r.estilos.recomendado, caja };
+        r.sugerido = { ...r.sugerido, caja };
+      }
+    }
     return { ...volver(mejor.r), ms: Date.now() - t0 };
   }
   return {
     analizar(d) {
       if (d.rgba && d.base && d.base < 0.8) return amplio(d);
-      if (d.rgba) ventana = null;
+      if (d.rgba) ventana = entero = null;
       if (!ventana) return uno.analizar(d);
-      const m = adentro(ventana);
-      return volver(uno.analizar({ ...d, vista: ENTERA, refinar: d.refinar ? m(d.refinar) : null }));
+      const m = adentro(ventana), r = volver(uno.analizar({ ...d, vista: ENTERA, refinar: d.refinar ? m(d.refinar) : null }));
+      // El retoque no parte lo que el cuadro pedido traía entero.
+      if (r && r.refinada && entero && parteDe(entero, d.refinar) > 0.99) r.refinada = { ...r.refinada, caja: conAire(entero, r.refinada.caja) };
+      return r;
     },
-    reiniciar() { ventana = null; uno.reiniciar(); },
+    reiniciar() { ventana = entero = null; uno.reiniciar(); },
   };
 }
 

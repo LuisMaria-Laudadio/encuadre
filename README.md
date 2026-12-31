@@ -82,6 +82,7 @@ Cubren: que la IA no corre hasta tocar ✦ (con foto y con cámara), ✦ → fij
 
 ## Límites conocidos del prototipo
 
+- **Dos o más cosas juntas** (dos barcos, una fila de pájaros, la botella y el vaso) se buscan en la escena entera a 0,5× y el cuadro se abre lo justo para que entren todas. Depende del detector: si no ve la segunda, puede quedar cortada.
 - En Escena mira con la ultra gran angular (0,5×) y el zoom lo hacen las lentes: el recorte digital solo se ve durante el movimiento. Hace falta que el navegador deje manejar el zoom (iPhone con iOS 17 o más, Chrome en Android); si no, y en fotos cargadas, el zoom es un recorte y pierde definición. Entre una lente y la otra (1,4×, 2×) el propio teléfono recorta el sensor.
 - EfficientDet-Lite0 es rápido pero se equivoca, sobre todo en paisajes: llamó "avión" a un velero y a una montaña entera, y "torta" a una flor. Por eso a lo que no es un ser vivo se le exige más confianza y que no ocupe media foto, y el nombre solo se muestra si el detector está bastante seguro. Lite2 es más preciso y más lento.
 - El detector de horizonte puede confundir el borde de un mueble con el horizonte; con acelerómetro manda el sensor.
