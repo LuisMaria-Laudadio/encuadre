@@ -12,7 +12,7 @@
 // Al cambiar algo de este archivo, subí VERSION: el navegador instala el nuevo
 // y borra los cachés viejos.
 
-const VERSION = 'v22';
+const VERSION = 'v23';
 const APP = `encuadre-app-${VERSION}`;
 const MODELOS = 'encuadre-modelos-v1'; // no depende de VERSION: no se vuelven a bajar
 
@@ -37,6 +37,8 @@ const ARCHIVOS_APP = [
   'js/encuadre.js',
   'js/equipo.js',
   'js/galeria.js',
+  'js/gusto.js',
+  'js/gusto_pesos.js',
   'js/escena.js',
   'js/gestos.js',
   'js/opciones.js',

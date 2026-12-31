@@ -132,3 +132,17 @@ test('retrato: encuentra la cara de verdad y el cuadro la deja entera, con los o
   assert.ok(c.w <= 0.81, `foco de ${c.w}`);
   assert.deepEqual(errores, []);
 });
+
+test('si los pesos de la red del gusto no cargan, ✦ busca igual con las reglas', async () => {
+  srv.parches['/js/gusto_pesos.js'] = () => 'throw new Error("roto")';
+  const ctx = await browser.newContext({ ...MOVIL, serviceWorkers: 'block' }), otra = await ctx.newPage(), fallas = vigilar(otra);
+  try {
+    await otra.goto(srv.url);
+    await esperarIA(otra);
+    await otra.setInputFiles('input[type=file]', rec.atardecer);
+    await otra.click('#botonEscanear');
+    await otra.waitForFunction(() => window.encuadre.fijar.fase === 'fijado', null, { timeout: 20000 });
+    assert.ok(await otra.evaluate(() => window.encuadre.analista.enWorker), 'el Worker sigue vivo');
+    assert.deepEqual(fallas, []);
+  } finally { delete srv.parches['/js/gusto_pesos.js']; await ctx.close(); }
+});

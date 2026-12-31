@@ -132,7 +132,7 @@ const analista = (() => {
   const esperas = new Map();
   const usarLocal = async () => {
     trabajador = null;
-    if (!local) local = import('./analisis.js').then((m) => m.crearAnalizador());
+    if (!local) local = Promise.all([import('./analisis.js'), import('./gusto.js'), import('./gusto_pesos.js').catch(() => null)]).then(([a, g, p]) => a.crearAnalizador({ gusto: p && g.crearGusto(p.default) }));
     return local;
   };
   try {
@@ -677,7 +677,7 @@ function tomarCuadro() {
   cm.drawImage(lo, 0, 0, MW, MH);
   const px = cm.getImageData(0, 0, MW, MH).data;
   tiempos.lectura = performance.now() - t0;
-  return { px, w: MW, h: MH, anchoCampo: c.w };
+  return { px, w: MW, h: MH, anchoCampo: c.w, imagen: { rgba: co.getImageData(0, 0, OW, OH).data, w: OW, h: OH } };
 }
 
 // Detector de objetos sobre esa copia: menos datos para pasar
@@ -795,7 +795,8 @@ async function escanear() {
     const firma = grises(toma.px);
     if (!mismaEscena(firma)) escena.vistas = [];
     escena.firma = { gris: firma, lente: optico.actual };
-    const r = await recibir(analista.pedir({ vista: escena.vistaEscaneo, zoomMax: escena.zoomMaxEscaneo, estilo: estado.estilo, nivel: estado.nivel, rgba: toma.px, w: toma.w, h: toma.h, objetos: escena.objetos, suavizar: false, afuera: 0, anchoCampo: toma.anchoCampo, base: amplia() ? optico.actual : 1, tele: fuente.tipo === 'video' && optico.rango ? teleDesde(miTelefono(), optico.rango.max) : 0 }, [toma.px.buffer]));
+    // La red del gusto mira la misma imagen que el detector.
+    const r = await recibir(analista.pedir({ imagen: toma.imagen, vista: escena.vistaEscaneo, zoomMax: escena.zoomMaxEscaneo, estilo: estado.estilo, nivel: estado.nivel, rgba: toma.px, w: toma.w, h: toma.h, objetos: escena.objetos, suavizar: false, afuera: 0, anchoCampo: toma.anchoCampo, base: amplia() ? optico.actual : 1, tele: fuente.tipo === 'video' && optico.rango ? teleDesde(miTelefono(), optico.rango.max) : 0 }, [toma.px.buffer, toma.imagen.rgba.buffer]));
     if (!vigente()) return;
     if (!r) throw new Error('sin resultado');
     const total = performance.now() - t0;

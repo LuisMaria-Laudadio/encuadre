@@ -6,7 +6,7 @@
 // coordenadas 0..1 del campo, la vista actual y el estilo elegido.
 // Salida: datos simples (se pueden mandar por postMessage).
 
-import { esPedazo, mapaSaliencia, reforzarConObjetos, detectarHorizonte, buscarEstilos, estabilizar, puntuar, consejoEscena, refinarCaja, prepararDatos, conjuntoDe, ESTILOS, NOMBRES, FONDOS } from './escena.js';
+import { esPedazo, mapaSaliencia, reforzarConObjetos, detectarHorizonte, buscarEstilos, estabilizar, puntuar, consejoEscena, refinarCaja, iou, prepararDatos, conjuntoDe, ESTILOS, NOMBRES, FONDOS } from './escena.js';
 import { sugerirPreset } from './presets.js';
 import { describir } from './describir.js';
 
@@ -144,7 +144,92 @@ export function ventanasDe(lado, objetos = [], picos = [], punta = null) {
   return lista;
 }
 
-export function crearAnalizador() {
+// ---------- El gusto ----------
+//
+// El motor conoce reglas (no cortar, tercios, horizonte) y la red aprendió de
+// fotos de verdad (gusto.js). El motor propone cuadros; la red, que los mira
+// enteros, desempata y los acomoda. La nota de la red solo compara recortes de una
+// misma escena, así que se mide contra los demás candidatos: cuántos desvíos por
+// encima del promedio. Así vale igual si se reentrena y cambia la escala.
+export const PESO_GUSTO = 10; // puntos de las reglas por cada desvío
+const TOPE_GUSTO = 3;         // una nota rarísima no puede tapar todas las reglas
+const ACERCAR = 6; // entre cuadros chicos, a igual belleza, el que usa más zoom (por cada vez que se duplica)
+const DESVIO_MINIMO = 1;      // si le gustan todos parecido, que no invente diferencias
+
+// Cuántos recortes mira la red por búsqueda: con SIMD cuestan ~1 ms; sin SIMD, ~10.
+const RECORTES = { rapida: 100, lenta: 50 };
+const PISO = 22;
+const ANIMALES = new Set(['bird', 'cat', 'dog', 'horse', 'sheep', 'cow', 'elephant', 'bear', 'zebra', 'giraffe']);
+const horizonteFirme = (h) => (h && h.cobertura >= 0.6 && Math.abs(h.angulo) < 6 && h.y > 0.15 && h.y < 0.8 ? h : null);
+
+// Una cara no se corta, y la principal no se queda afuera por más linda que sea la otra foto.
+function cuidarCaras(objetos) {
+  const caras = (objetos || []).filter((o) => o.categoria === 'person' && o.score >= 0.4).flatMap((o) => [o.cara, ...(o.junto || [])]).filter((q) => q && q.h > 0.03);
+  const mayor = [...caras].sort((a, b) => b.w * b.h - a.w * a.h)[0];
+  return (c) => (caras.some((q) => { const f = parteDe(q, c); return f > 0.03 && f < 0.97; }) ? -30 : 0) + (mayor && parteDe(mayor, c) <= 0.03 ? -20 : 0);
+}
+
+// probados: [{ nota, a, r, v, extra }]. mirar: caja del campo → nota de la red.
+// Devuelve { p, caja, puntos } con el mejor cuadro (en el campo entero).
+function elegirConGusto(probados, mirar, { menor = 0.1, peso = PESO_GUSTO, recortes = RECORTES.lenta, caras = () => 0 } = {}) {
+  // menor: lo más chico que puede proponer (sin nada reconocido, un pedacito es una mancha).
+  const vistos = new Map();
+  const gusto = (c) => {
+    const k = [c.x, c.y, c.w].map((n) => Math.round(n * 200)).join();
+    if (!vistos.has(k)) vistos.set(k, mirar(c));
+    return vistos.get(k);
+  };
+  const buenos = [...probados].sort((x, y) => y.nota - x.nota).slice(0, 7), lista = [];
+  const reglasDe = (p, caja) => { const total = p.a.nota(adentro(p.v)(caja)); return { total, reglas: total + p.extra(caja) + caras(caja) }; };
+  const evaluar = (p, caja) => ({ p, caja, ...reglasDe(p, caja), gusto: gusto(caja) });
+  for (const p of buenos) {
+    if (p.r.consejo.aviso) continue;
+    const cajas = [ENTERA, ...[p.r.sugerido, ...Object.values(p.r.estilos)].filter(Boolean).map((s) => s.caja)].map(afueraDe(p.v)), distintas = [];
+    for (const { x, y, w, h } of cajas) if (distintas.every((o) => Math.abs(o.x - x) + Math.abs(o.y - y) + Math.abs(o.w - w) > 0.05)) distintas.push({ x, y, w, h });
+    for (const c of distintas.slice(0, 5)) if (c.w >= menor) lista.push(evaluar(p, c));
+  }
+  if (!lista.length) return null;
+  // (Darle más cuadros de una grilla empeora: la red encuentra cielos con ramas o
+  // pedazos de roca que las reglas no propondrían.)
+  const media = lista.reduce((s, o) => s + o.gusto, 0) / lista.length;
+  const desvio = Math.max(DESVIO_MINIMO, Math.sqrt(lista.reduce((s, o) => s + (o.gusto - media) ** 2, 0) / lista.length));
+  const relativa = (g) => TOPE_GUSTO * Math.tanh((g - media) / desvio / TOPE_GUSTO); // se aplana, pero no pierde el orden
+  const puntos = (o) => o.reglas + peso * relativa(o.gusto) + ACERCAR * Math.max(0, Math.log2(0.6 / o.caja.w));
+  const orden = () => lista.sort((x, y) => puntos(y) - puntos(x));
+  // Los mejores se mueven un poco para cada lado, y un poco más abiertos o cerrados.
+  // Se sale desde lugares distintos de la escena, no tres veces del mismo.
+  for (const [paso, cuantos] of recortes >= 100 ? [[0.12, 4], [0.06, 3], [0.03, 2]] : [[0.12, 3], [0.06, 2]]) {
+    const salidas = [];
+    for (const o of orden()) if (salidas.length < cuantos && salidas.every((q) => iou(q.caja, o.caja) < 0.6)) salidas.push(o);
+    for (const o of salidas) {
+      const c = o.caja, l = c.w;
+      for (const [dx, dy, k] of [[paso, 0, 1], [-paso, 0, 1], [0, paso, 1], [0, -paso, 1], [0, 0, 1 + paso], [0, 0, 1 - paso]]) {
+        const w = Math.min(1, l * k), x = Math.min(1 - w, Math.max(0, c.x + dx * l + (l - w) / 2)), y = Math.min(1 - w, Math.max(0, c.y + dy * l + (l - w) / 2));
+        if (vistos.size < recortes && w >= menor && Math.abs(x - c.x) + Math.abs(y - c.y) + Math.abs(w - l) > 0.004) lista.push(evaluar(o.p, { x, y, w, h: w }));
+      }
+    }
+  }
+  const m = orden()[0];
+  return { ...m, puntos: puntos(m), notaGusto: (c) => relativa(gusto(c)) };
+}
+
+// gusto: la red (crearGusto), o null para usar solo las reglas.
+export function crearAnalizador({ gusto = null, peso = PESO_GUSTO } = {}) {
+  let elegido = null; // lo que decidió la red en el último análisis
+  let previo = null;  // la última búsqueda, { d, r }: volver a "Recomendado" da la misma foto
+  const recortes = gusto && gusto.simd ? RECORTES.rapida : RECORTES.lenta;
+  // Pone el cuadro elegido por la red como sugerencia de esa ventana.
+  // (vista: lo que se está viendo; si el elegido es ese mismo cuadro, ya está bien así.)
+  function aplicar(p, e, vista = ENTERA) {
+    const m = adentro(p.v), caja = m(e.caja), r = p.r, entera = Math.abs(caja.x - vista.x) + Math.abs(caja.y - vista.y) + Math.abs(caja.w - vista.w) < 0.03;
+    const s = { ...(r.sugerido || {}), caja, total: Math.round(Math.max(e.total, r.consejo.puntaje || 0)) };
+    r.estilos = { ...r.estilos };
+    if (r.estilo === 'recomendado') r.estilos.recomendado = s;
+    // Las otras opciones también se ordenan con la red.
+    for (const [k, o] of Object.entries(r.estilos)) if (o && k !== r.estilo) r.estilos[k] = { ...o, total: Math.round(o.total + peso * (e.notaGusto(afueraDe(p.v)(o.caja)) - e.notaGusto(e.caja)) * 0.5) };
+    r.sugerido = s; r.consejo = { ...r.consejo, mostrarSugerencia: !entera };
+    elegido = e;
+  }
   let uno = crearUno(), ventana = null, entero = null; // la ventana ganadora del último análisis amplio y lo que no se puede partir
   function volver(r) {
     if (!r || !ventana) return r;
@@ -161,15 +246,20 @@ export function crearAnalizador() {
   function amplio({ base, ...d }) {
     const t0 = Date.now();
     let mejor = null;
+    const probados = [];
     const probar = (v, px, extra) => {
       const a = crearUno(), r = a.analizar({ ...d, ...px, objetos: objetosEn(v, d.objetos || []), vista: ENTERA });
       const total = r.sugerido ? r.sugerido.total : r.consejo.puntaje || 0;
       // La persona ya está apuntando a lo que le interesa: lo del medio vale más.
       const lejos = Math.hypot(v.x + v.w / 2 - 0.5, v.y + v.h / 2 - 0.5);
-      const nota = total + (extra ? extra(afueraDe(v)(r.sugerido ? r.sugerido.caja : ENTERA)) : 0) - 24 * lejos - (r.consejo.aviso ? 40 : 0);
-      if (!mejor || nota > mejor.nota) mejor = { nota, a, r, v };
+      const suma = (c) => (extra ? extra(c) : 0) - 24 * lejos - (r.consejo.aviso ? 40 : 0);
+      const nota = total + suma(afueraDe(v)(r.sugerido ? r.sugerido.caja : ENTERA));
+      probados.push({ nota, a, r, v, extra: suma });
+      if (!mejor || nota > mejor.nota) mejor = probados[probados.length - 1];
     };
-    const firmes = (d.objetos || []).filter((o) => o.score >= 0.5 && !esPedazo(o) && !FONDOS.has(o.categoria));
+    // Un animal que ocupa buena parte de la foto es el tema aunque el detector dude.
+    const animal = (o) => ANIMALES.has(o.categoria) && o.score >= 0.42 && o.w * o.h > 0.2;
+    const firmes = (d.objetos || []).filter((o) => (o.score >= 0.5 || animal(o)) && !esPedazo(o) && !FONDOS.has(o.categoria));
     const W = Math.round(d.w * base), H = Math.round(d.h * base), chica = { rgba: achicar(d.rgba, d.w, d.h, W, H), w: W, h: H };
     const sal = reforzarConObjetos(mapaSaliencia(chica.rgba, W, H), firmes), todo = prepararDatos({ sal, objetos: firmes, zoomMax: 3 });
     // Dos o más cosas que van juntas se buscan en la escena entera: partida en
@@ -201,18 +291,22 @@ export function crearAnalizador() {
     else {
       // Qué llama la atención en toda la escena: una ventana linda de un rincón
       // sin interés no le gana a lo que uno miraría.
-      const interes = densidad(sal.mapa, W, H);
+      const interes = densidad(sal.mapa, W, H), hz = horizonteFirme(detectarHorizonte(d.rgba, d.w, d.h));
       const picos = [0.3, 0.42].map((l) => interes.pico(l)), punta = puntaDe(todo);
       const ventanas = ventanasDe(base, firmes, picos, punta).map((v) => [v, pixelesDe(v, d.rgba, d.w, d.h)]);
       if (conjunto || grande) ventanas.unshift(conjuntoEn());
       for (const [v, px] of ventanas) {
         probar(v, px, (c) => {
           const entero = firmes.length && firmes.slice(0, 2).some((o) => o.x >= c.x - 0.01 && o.y >= c.y - 0.01 && o.x + o.w <= c.x + c.w + 0.01 && o.y + o.h <= c.y + c.h + 0.01);
-          const conPunta = !punta || (punta.x > c.x && punta.x < c.x + c.w && punta.y > c.y && punta.y < c.y + 0.6 * c.h);
-          return juntos(c) + 35 * interes.en(c) + (entero ? 12 : 0) + (conPunta ? 0 : punta.torre ? -18 : -14);
+          const conPunta = !punta || (punta.x > c.x + 0.2 * c.w && punta.x < c.x + 0.8 * c.w && punta.y > c.y && punta.y < c.y + 0.6 * c.h);
+          // Todo por debajo del horizonte: un pedazo de pasto o de agua, sin cielo ni fondo.
+          const piso = hz && !firmes.length && !conjunto && !grande && c.w < 0.6 && c.y > hz.y + hz.pendiente * (c.x + c.w / 2 - 0.5) - 0.12 * c.h ? -PISO : 0;
+          return juntos(c) + piso + 35 * interes.en(c) + (entero ? 12 : 0) + (conPunta ? 0 : punta.torre ? -18 : -14);
         });
       }
     }
+    const e = d.imagen && gusto && (d.estilo || 'recomendado') === 'recomendado' && elegirConGusto(probados, gusto.mirar(d.imagen), { menor: firmes.length || conjunto ? 0.19 : 0.24, peso, recortes, caras: cuidarCaras(d.objetos) });
+    if (e) { mejor = e.p; aplicar(mejor, e); }
     uno = mejor.a; ventana = mejor.v;
     // Si igual quedó algo partido o contra el borde, el cuadro se corre lo mínimo
     // y, si no alcanza, se abre lo justo.
@@ -224,21 +318,48 @@ export function crearAnalizador() {
       if (caja !== c) {
         if (r.estilos.recomendado && r.estilos.recomendado.caja === c) r.estilos.recomendado = { ...r.estilos.recomendado, caja };
         r.sugerido = { ...r.sugerido, caja };
+        r.consejo = { ...r.consejo, mostrarSugerencia: true };
       }
     }
     return { ...volver(mejor.r), ms: Date.now() - t0 };
   }
+  // Con la cámara principal o una foto cargada: una sola ventana, el campo entero.
+  function simpleConGusto(d) {
+    const t0 = Date.now(), r = uno.analizar(d);
+    if (!r || !d.imagen || !gusto || (d.estilo || 'recomendado') !== 'recomendado' || r.consejo.aviso || !r.sugerido) return r;
+    const p = { nota: 0, a: uno, r, v: ENTERA, extra: () => 0 }, e = elegirConGusto([p], gusto.mirar(d.imagen), { menor: Math.max(0.24, 1 / (d.zoomMax || 3)), peso, recortes, caras: cuidarCaras(d.objetos) });
+    if (e) aplicar(p, e, d.vista);
+    return { ...r, ms: Date.now() - t0 };
+  }
+  // El retoque del motor vale si a la red también le gusta.
+  function conRetoque(r, pedida) {
+    if (!r || !r.refinada || !elegido) return r;
+    const nota = (c) => uno.nota(ventana ? adentro(ventana)(c) : c) + peso * elegido.notaGusto(c);
+    if (nota(r.refinada.caja) < nota(pedida) + 1) r.refinada = { ...r.refinada, caja: { ...pedida } };
+    return r;
+  }
   return {
     analizar(d) {
+      if (!d.rgba && !d.refinar && gusto && previo && (d.estilo || 'recomendado') === 'recomendado') {
+        if ((previo.d.estilo || 'recomendado') === 'recomendado') return { ...previo.r };
+        return this.analizar({ ...previo.d, estilo: 'recomendado', vista: d.vista || previo.d.vista });
+      }
+      const r = this.buscar(d);
+      if (d.rgba) previo = { d, r };
+      return r;
+    },
+    buscar(d) {
+      if (d.rgba) elegido = null;
       if (d.rgba && d.base && d.base < 0.8) return amplio(d);
-      if (d.rgba) ventana = entero = null;
-      if (!ventana) return uno.analizar(d);
+      if (d.rgba) { ventana = entero = null; return simpleConGusto(d); }
+      if (!ventana) return conRetoque(uno.analizar(d), d.refinar);
       const m = adentro(ventana), r = volver(uno.analizar({ ...d, vista: ENTERA, refinar: d.refinar ? m(d.refinar) : null }));
+      conRetoque(r, d.refinar);
       // El retoque no parte lo que el cuadro pedido traía entero.
       if (r && r.refinada && entero && parteDe(entero, d.refinar) > 0.99) r.refinada = { ...r.refinada, caja: conAire(entero, r.refinada.caja) };
       return r;
     },
-    reiniciar() { ventana = entero = null; uno.reiniciar(); },
+    reiniciar() { ventana = entero = elegido = previo = null; uno.reiniciar(); },
   };
 }
 
@@ -318,5 +439,8 @@ function crearUno() {
     };
   }
 
-  return { analizar, reiniciar };
+  // Nota de las reglas para un cuadro cualquiera, con el último análisis.
+  const nota = (caja) => (ultimo && puntuar(caja, ultimo.res.datos, ESTILOS.recomendado) || { total: -50 }).total; // null: un cuadro que no se puede usar
+
+  return { analizar, reiniciar, nota };
 }
